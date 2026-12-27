@@ -497,37 +497,57 @@ export function render({
   const activeCell = lockedCell || hoveredCell;
   const showTraceLinks = activeCell?.traceLinks || [];
 
-  // 1. Hairline connectors between layers
+  // Compute visible world frustum so off-screen layers/matrices don't slow down scrolling
+  const viewPad = 140 / Math.max(0.05, zoom);
+  const viewMinX = (Number(camera?.x) || 0) - (width * 0.5) / zoom - viewPad;
+  const viewMaxX = (Number(camera?.x) || 0) + (width * 0.5) / zoom + viewPad;
+
+  // 1. Hairline connectors between layers (frustum-culled)
   for (const conn of scene.connections) {
     if (conn.op === "linear" || conn.op === "head") continue;
+    if (conn.x2 < viewMinX || conn.x1 > viewMaxX) continue;
     drawArrow(ctx, conn.x1, conn.y1, conn.x2, conn.y2, C.ruleStrong, 1.3 / Math.max(0.5, Math.min(2, zoom * 0.5)), 8);
   }
 
-  // 2. Render each layer directly on warm drafting paper (NO box around layer!)
+  // 2. Render each visible layer directly on warm drafting paper (NO box around layer!)
   for (const item of scene.items) {
+    if (item.x + item.w < viewMinX || item.x > viewMaxX) continue;
     const scaleMax = colorMode === "global" ? globalMax : layerMaxAbs(item.layer);
     drawLayerHeader(ctx, item, example, probeResult);
 
-    // Real weight lines behind neurons
+    // Real weight lines behind neurons (bundle cleanly when zoomed way out for silky scrolling)
     if (item.edges.length > 0) {
-      let maxW = 0.01;
-      for (const e of item.edges) maxW = Math.max(maxW, Math.abs(e.w));
       const isFocused = activeCell && activeCell.nodeIndex === item.index;
-      for (const e of item.edges) {
-        const match =
-          !isFocused ||
-          (activeCell.kind === "neuron" && e.dstIdx === activeCell.idx) ||
-          (activeCell.kind === "edge" && e.srcIdx === activeCell.srcIdx && e.dstIdx === activeCell.dstIdx);
-        const norm = clamp(Math.abs(e.w) / maxW, 0.06, 1);
-        ctx.strokeStyle = e.w >= 0 ? C.slate : C.vermilion;
-        ctx.globalAlpha = isFocused ? (match ? 0.92 : 0.05) : (0.12 + norm * 0.44);
-        ctx.lineWidth = (isFocused && match ? 1.4 + norm * 2.2 : 0.6 + norm * 1.6);
+      if (!isFocused && zoom < 0.24 && item.edges.length > 48) {
+        const x1 = item.edges[0].x1;
+        const x2 = item.edges[0].x2;
+        ctx.strokeStyle = C.slate;
+        ctx.globalAlpha = 0.16;
+        ctx.lineWidth = 2.0 / Math.max(0.08, zoom);
         ctx.beginPath();
-        ctx.moveTo(e.x1, e.y1);
-        ctx.lineTo(e.x2, e.y2);
+        ctx.moveTo(x1, item.centerY);
+        ctx.lineTo(x2, item.centerY);
         ctx.stroke();
+        ctx.globalAlpha = 1;
+      } else {
+        let maxW = 0.01;
+        for (const e of item.edges) maxW = Math.max(maxW, Math.abs(e.w));
+        for (const e of item.edges) {
+          const match =
+            !isFocused ||
+            (activeCell.kind === "neuron" && e.dstIdx === activeCell.idx) ||
+            (activeCell.kind === "edge" && e.srcIdx === activeCell.srcIdx && e.dstIdx === activeCell.dstIdx);
+          const norm = clamp(Math.abs(e.w) / maxW, 0.06, 1);
+          ctx.strokeStyle = e.w >= 0 ? C.slate : C.vermilion;
+          ctx.globalAlpha = isFocused ? (match ? 0.92 : 0.05) : (0.12 + norm * 0.44);
+          ctx.lineWidth = (isFocused && match ? 1.4 + norm * 2.2 : 0.6 + norm * 1.6);
+          ctx.beginPath();
+          ctx.moveTo(e.x1, e.y1);
+          ctx.lineTo(e.x2, e.y2);
+          ctx.stroke();
+        }
+        ctx.globalAlpha = 1;
       }
-      ctx.globalAlpha = 1;
     }
 
     // 3D Isometric Input & Kernel Slabs (for C_in > 1 conv!)
@@ -622,12 +642,22 @@ export function render({
       ctx.fill();
       ctx.stroke();
 
-      if (n.r * 2 * zoom >= 18) {
+      if (item.op === "head") {
+        // Always show digit index (0-9) neatly to the left of the pre-softmax logit circle
+        ctx.fillStyle = C.inkMuted;
+        ctx.font = `700 ${clamp(n.r * 0.62, 7.5, 11)}px ${FONT_MONO}`;
+        ctx.textAlign = "right";
+        ctx.textBaseline = "middle";
+        ctx.fillText(n.label, n.x - n.r - 5, n.y);
+      }
+
+      if (n.r * 2 * zoom >= 16) {
         ctx.fillStyle = f.fg;
-        ctx.font = `700 ${clamp(n.r * 0.65, 7, 12)}px ${FONT_MONO}`;
+        const text = item.op === "softmax" ? n.label : fmtNum(n.val, item.op === "head" ? 2 : 1);
+        ctx.font = `700 ${clamp(n.r * (item.op === "head" ? 0.48 : 0.65), 6.5, 12)}px ${FONT_MONO}`;
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
-        ctx.fillText(item.op === "head" || item.op === "softmax" ? n.label : fmtNum(n.val, 1), n.x, n.y);
+        ctx.fillText(text, n.x, n.y);
       }
 
       if (item.op === "softmax") {
@@ -682,13 +712,38 @@ export function render({
   ctx.restore();
 }
 
+function describeStep(layer, op) {
+  switch (op) {
+    case "input": return { tag: "INPUT", desc: "The raw 28×28 handwritten digit enters as brightness numbers between 0 and 1." };
+    case "standardize": return { tag: "SCALE", desc: "Shifts and scales pixel brightness so training stays centered and steady." };
+    case "conv": return { tag: "CONV", desc: "Slides small learned weight filters across the image (or 3D channel stack) to detect edges and patterns." };
+    case "pool": return { tag: "POOL", desc: "Shrinks each feature map by keeping the strongest (max) or average value in each small window." };
+    case "activation": return { tag: "ACT", desc: "Applies a nonlinear rule (e.g. ReLU turns negative values into 0) so the network can learn curves and shapes." };
+    case "norm": return { tag: "NORM", desc: "Re-balances values around zero with consistent spread so learning stays smooth." };
+    case "dropout": return { tag: "DROP", desc: "Randomly silences neurons during training to prevent memorizing; kept off during evaluation." };
+    case "flatten": return { tag: "FLAT", desc: "Unrolls all 2D feature maps into one long list of numbers for the final decision layers." };
+    case "linear": return { tag: "LINEAR", desc: "Combines every incoming number with learned weights and adds a bias to form higher-level clues." };
+    case "head": return { tag: "LOGITS", desc: "Final raw score for each digit (0–9) before softmax. Higher score = stronger match." };
+    case "softmax": return { tag: "SOFTMAX", desc: "Converts raw logit scores into percentages (0–100%) that add up to 100%." };
+    default: return { tag: (layer?.op_kind || "STEP").toUpperCase(), desc: "Transforms the numbers from the previous step into the next stage." };
+  }
+}
+
 function drawLayerHeader(ctx, item, example, probeResult) {
   const cx = item.x + item.w * 0.5;
+  const stepNum = item.index + 1;
+  const info = describeStep(item.layer, item.op);
   ctx.save();
-  ctx.fillStyle = C.ink;
-  ctx.font = `700 12px ${FONT_SANS}`;
   ctx.textAlign = "center";
   ctx.textBaseline = "bottom";
+
+  // Crisp step badge (STEP N · KIND)
+  ctx.fillStyle = item.op === "input" || item.op === "softmax" ? C.sage : C.slate;
+  ctx.font = `700 9.5px ${FONT_MONO}`;
+  ctx.fillText(`STEP ${stepNum} · ${info.tag}`, cx, item.topY - 37);
+
+  ctx.fillStyle = C.ink;
+  ctx.font = `700 12px ${FONT_SANS}`;
   ctx.fillText(item.layer?.name || item.op.toUpperCase(), cx, item.topY - 22);
 
   ctx.fillStyle = C.inkMuted;
@@ -698,14 +753,14 @@ function drawLayerHeader(ctx, item, example, probeResult) {
   if (item.op === "input" && example?.label !== undefined && example?.label !== null) {
     ctx.fillStyle = C.sage;
     ctx.font = `700 11px ${FONT_MONO}`;
-    ctx.fillText(`True: ${example.label}`, cx, item.topY - 38);
+    ctx.fillText(`True: ${example.label}`, cx, item.topY - 52);
   } else if (item.op === "softmax" && probeResult) {
     const pred = probeResult.prediction;
     const hasTruth = example?.label !== undefined && example?.label !== null;
     const ok = hasTruth && Number(pred) === Number(example.label);
     ctx.fillStyle = hasTruth ? (ok ? C.sage : C.vermilion) : C.slate;
     ctx.font = `700 11px ${FONT_MONO}`;
-    ctx.fillText(`Guess ${pred}${hasTruth ? (ok ? " · RIGHT" : " · WRONG") : ""}`, cx, item.topY - 38);
+    ctx.fillText(`Guess ${pred}${hasTruth ? (ok ? " · RIGHT" : " · WRONG") : ""}`, cx, item.topY - 52);
   }
   ctx.restore();
 }
@@ -820,6 +875,37 @@ export function hitTest(scene, wx, wy, zoom = 1) {
   if (!scene || !scene.items) return null;
 
   for (const item of scene.items) {
+    // 0. Step header tooltip (plain-English description of what this step does)
+    const hdrW = Math.max(item.w, 120);
+    const hdrX = item.x + item.w * 0.5 - hdrW * 0.5;
+    if (wx >= hdrX && wx <= hdrX + hdrW && wy >= item.topY - 62 && wy <= item.topY - 2) {
+      const info = describeStep(item.layer, item.op);
+      const lyr = item.layer || {};
+      const statsNote = Number.isFinite(lyr.act_min) && Number.isFinite(lyr.act_max)
+        ? `Range: ${fmtNum(lyr.act_min, 2)} to ${fmtNum(lyr.act_max, 2)}${Number.isFinite(lyr.act_zero_pct) && lyr.act_zero_pct > 0 ? ` · ${lyr.act_zero_pct.toFixed(0)}% zero` : ""}`
+        : "";
+      return {
+        kind: "header",
+        nodeIndex: item.index,
+        layer: lyr,
+        traceLinks: [],
+        formulaInfo: {
+          title: `Step ${item.index + 1}: ${lyr.name || info.tag}`,
+          category: info.tag,
+          parts: [
+            { text: fmtShape(lyr.input_shape), role: "input" },
+            { text: "  →  ", role: "op" },
+            { text: fmtShape(lyr.output_shape), role: "output" },
+          ],
+          legend: [
+            { label: "input shape", color: C.ink },
+            { label: "output shape", color: C.sage },
+          ],
+          note: statsNote ? `${info.desc} (${statsNote})` : info.desc,
+        },
+      };
+    }
+
     // 1. Check neuron circles
     for (const n of item.neurons) {
       if (Math.hypot(wx - n.x, wy - n.y) <= n.r + 3 / Math.max(0.4, zoom)) {
