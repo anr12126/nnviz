@@ -378,6 +378,10 @@ class NNVizApp:
         if bool(body.get("normalize", False)):
             img_2d = normalize_mnist_28x28(img_2d)
 
+        detail = str(body.get("detail", "medium")).lower()
+        if detail not in ("low", "medium", "high", "full"):
+            detail = "medium"
+
         target_class = body.get("target_class", None)
         if target_class is not None:
             try:
@@ -391,7 +395,14 @@ class NNVizApp:
         input_tensor = torch.from_numpy(img_2d).unsqueeze(0).unsqueeze(0)  # (1, 1, 28, 28)
 
         try:
-            res = probe_step(reader, builder, step, input_tensor, target_class=target_class)
+            res = probe_step(
+                reader,
+                builder,
+                step,
+                input_tensor,
+                target_class=target_class,
+                detail=detail,
+            )
         except KeyError:
             return 404, {"error": "not_found", "message": f"Step {step} not found in run '{run_id}'"}
         except Exception as exc:
@@ -400,6 +411,54 @@ class NNVizApp:
         payload = _normalize_probe_result(res)
         payload["normalized_input"] = np.round(img_2d, 4).tolist()
         return 200, payload
+
+    def run_example_curve(self, run_id: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        """Compute loss/prediction/confidence across all recorded steps for one pinned example."""
+        reader = self.get_reader(run_id)
+        if reader is None:
+            return 404, {"error": "not_found", "message": f"Run '{run_id}' not found"}
+
+        meta = reader.meta or {}
+        builder = self._find_model_builder(run_id, meta)
+        if builder is None:
+            return 501, {
+                "error": "probe_unavailable",
+                "message": (
+                    f"No model builder registered for run '{run_id}' "
+                    f"(model='{meta.get('model_name', '')}')."
+                ),
+            }
+
+        try:
+            img_2d = _decode_image_to_28x28(body)
+        except ValueError as exc:
+            return 400, {"error": "bad_request", "message": str(exc)}
+
+        if bool(body.get("normalize", False)):
+            img_2d = normalize_mnist_28x28(img_2d)
+
+        label = body.get("label", None)
+        if label is not None:
+            try:
+                label = int(label)
+            except (TypeError, ValueError):
+                return 400, {"error": "bad_request", "message": "label must be an integer or null"}
+
+        import torch
+        from nnviz.storage.probe import compute_example_loss_curve
+
+        input_tensor = torch.from_numpy(img_2d).unsqueeze(0).unsqueeze(0)  # (1, 1, 28, 28)
+
+        try:
+            points = compute_example_loss_curve(reader, builder, input_tensor, label=label)
+        except Exception as exc:
+            return 500, {"error": "curve_failed", "message": str(exc)}
+
+        return 200, {
+            "points": _to_jsonable(points),
+            "label": label,
+            "normalized_input": np.round(img_2d, 4).tolist(),
+        }
 
     def _load_examples_dataset(self) -> Optional[tuple[np.ndarray, np.ndarray, str]]:
         """Lazily load & cache 28x28 grayscale example images (MNIST val/test split)."""
@@ -555,7 +614,7 @@ def _normalize_probe_result(res: dict[str, Any]) -> dict[str, Any]:
         "feature_maps": _to_jsonable(feature_maps),
         "layers": _to_jsonable(res.get("layers", [])),
     }
-    for key in ("step", "epoch", "saliency_method", "saliency_layer", "target_class"):
+    for key in ("step", "epoch", "saliency_method", "saliency_layer", "target_class", "logits", "global_max_abs"):
         if key in res:
             out[key] = _to_jsonable(res[key])
     return out

@@ -15,7 +15,7 @@ from .format import (
     encode_step_chunk,
     encode_step_payload,
 )
-from .probe import CHECKPOINT_NODE_ID, probe_step, restore_model_weights
+from .probe import CHECKPOINT_NODE_ID, compute_example_loss_curve, probe_step, restore_model_weights
 from .reader import RunReader
 
 __all__ = [
@@ -28,6 +28,7 @@ __all__ = [
     "BlobPacker",
     "IndexEntry",
     "RunReader",
+    "compute_example_loss_curve",
     "decode_file_header",
     "decode_step_payload",
     "encode_file_header",

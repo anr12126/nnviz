@@ -1052,6 +1052,77 @@
   display: none;
 }
 
+/* ── v0.5 Calm Header Example Controls & Right Drawer Tabs ─────────────────── */
+.example-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.digit-select {
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  background: var(--paper-cell);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+
+.drawer-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  border-bottom: 1px solid var(--rule);
+  background: var(--paper-elevated);
+  position: sticky;
+  top: 0;
+  z-index: 5;
+}
+
+.drawer-tab {
+  height: 30px;
+  border: 0;
+  border-right: 1px solid var(--rule);
+  background: transparent;
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.drawer-tab:last-child {
+  border-right: 0;
+}
+
+.drawer-tab:hover {
+  color: var(--ink);
+  background: var(--paper-cell);
+}
+
+.drawer-tab.is-active {
+  color: var(--ink);
+  background: var(--paper-cell);
+  box-shadow: inset 0 -2px 0 var(--ink);
+}
+
+.drawer-pane {
+  display: none;
+}
+
+.drawer-pane.is-active {
+  display: block;
+}
+
+#zoom-readout {
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+}
+
 /* ── Header Layer Stepper & Fullscreen Layer Stage ──────────────────────────── */
 .layer-stepper {
   display: inline-flex;

@@ -1,50 +1,39 @@
 /**
- * Hybrid WebGL2 + DPR-scaled Canvas2D rendering engine with interactive pan/zoom,
- * semantic zoom LOD callbacks, neuron/weight detail hit-testing, hover crosshair
- * 3-part beginner tooltips, and Guided Pass Tour spotlight support.
+ * Pure DPR-scaled Canvas2D infinite-zoom renderer driving `WorldScene` exclusively.
+ * Zero WebGL hacks, zero layer boxes — real world-space matrices, kernels, neurons,
+ * cross-layer trace links, and color-coded formula tooltips on warm drafting paper.
  */
 import { Camera } from "../camera.js";
-import { WeightAtlas } from "./weight_atlas.js";
-import { DagLayer, getNodeBox } from "./dag_layer.js";
+import { WorldScene } from "./world_scene.js";
 import { DagTooltip } from "./tooltips.js";
 
 export class GraphRenderer {
   constructor({
     container,
-    glCanvas,
     dagCanvas,
     tooltipEl,
-    onSelectNode,
+    onSelectLayer,
     onCameraChange,
-    onRenderMode,
-    maxNeurons = 12,
-    showMath = false,
+    colorMode = "global",
+    animPlaying = true,
   }) {
     this.container = container;
-    this.glCanvas = glCanvas;
     this.dagCanvas = dagCanvas;
     this.ctx = dagCanvas.getContext("2d");
     this.tooltip = new DagTooltip(tooltipEl);
-    this.onSelectNode = onSelectNode || (() => {});
+    this.onSelectLayer = onSelectLayer || (() => {});
     this.onCameraChange = onCameraChange || (() => {});
-    this.onRenderMode = onRenderMode || (() => {});
 
     this.camera = new Camera();
-    this.atlas = new WeightAtlas(glCanvas);
-    this.dag = new DagLayer(this.atlas);
-
-    this.graph = null;
-    this.stepData = null;
-    this.selectedNodeId = null;
-    this.hovered = null;
-    this.hoveredDetail = null;
-    this.flowMode = "both";
-    this.maxNeurons = maxNeurons;
-    this.showMath = Boolean(showMath);
-    this.tourStage = null;
-    this.probeLayers = [];
-
-    this.tooltip.setShowMath?.(this.showMath);
+    this.world = new WorldScene();
+    this.scene = null;
+    this.probeResult = null;
+    this.example = null;
+    this.detail = "medium";
+    this.colorMode = colorMode;
+    this.animPlaying = Boolean(animPlaying);
+    this.hoveredHit = null;
+    this.lockedHit = null;
 
     this._dpr = window.devicePixelRatio || 1;
     this._width = 800;
@@ -52,120 +41,82 @@ export class GraphRenderer {
     this._isPanning = false;
     this._dragMoved = false;
     this._lastPointer = { x: 0, y: 0 };
-    this._pointerScreen = null;
     this._rafId = null;
     this._lastTs = 0;
     this._timeSec = 0;
     this._active = true;
-    this._hasFittedGraph = false;
+    this._hasFitted = false;
 
-    this.onRenderMode(this.atlas.mode);
     this._bindEvents();
     this.resize();
     this._startLoop();
   }
 
   setActive(active) {
-    this._active = active;
-    if (!active) {
+    this._active = Boolean(active);
+    if (!this._active) {
       this.tooltip.hide();
     } else {
       this.resize();
     }
   }
 
-  setGraph(graph, { fit = true } = {}) {
-    this.graph = graph;
-    this.atlas.clear();
-    if (fit && graph?.nodes?.length) {
-      this.focusStart(true);
-      this._hasFittedGraph = true;
-    }
-  }
+  setSceneData({ probeResult, example, detail } = {}, { fit = false } = {}) {
+    if (probeResult !== undefined) this.probeResult = probeResult;
+    if (example !== undefined) this.example = example;
+    const detailChanged = detail !== undefined && detail !== this.detail;
+    if (detail !== undefined) this.detail = detail;
 
-  setStepData(stepData) {
-    this.stepData = stepData;
-  }
+    const layers = Array.isArray(this.probeResult?.layers) ? this.probeResult.layers : [];
+    const prevCount = this.scene?.items?.length ?? 0;
+    this.scene = layers.length ? this.world.buildLayout(layers, { detail: this.detail }) : null;
 
-  setSelectedNode(nodeId) {
-    this.selectedNodeId = nodeId;
-  }
-
-  setFlowMode(mode) {
-    this.flowMode = mode;
-  }
-
-  setShowMath(bool) {
-    this.showMath = Boolean(bool);
-    this.tooltip.setShowMath?.(this.showMath);
-  }
-
-  setMaxNeurons(n) {
-    const val = Math.round(Number(n) || 12);
-    this.maxNeurons = Math.max(4, Math.min(32, val));
-  }
-
-  setProbeLayers(layers) {
-    this.probeLayers = Array.isArray(layers) ? layers : [];
-  }
-
-  setTourStage(stage) {
-    this.tourStage = stage || null;
-    if (this.tourStage) {
-      this.hovered = null;
-      this.hoveredDetail = null;
+    // Clear locked cell if layout shape changed
+    if (detailChanged || (this.scene?.items?.length ?? 0) !== prevCount) {
+      this.lockedHit = null;
+      this.hoveredHit = null;
       this.tooltip.hide();
-      if (this.tourStage.nodeId) {
-        this.focusNode(this.tourStage.nodeId, 2.1);
-      }
+    }
+
+    if ((fit || (!this._hasFitted && prevCount === 0)) && this.scene) {
+      this.fitAll(true);
+      this._hasFitted = true;
     }
   }
 
-  fitGraph(immediate = false) {
-    if (!this.graph?.nodes?.length) return;
-    const b = this.dag.computeBounds(this.graph);
-    this.camera.fitRect(b.minX, b.minY, b.maxX, b.maxY, 64, immediate, 1.45);
+  setColorMode(mode) {
+    this.colorMode = mode === "layer" ? "layer" : "global";
+  }
+
+  setAnimPlaying(playing) {
+    this.animPlaying = Boolean(playing);
+  }
+
+  clearLock() {
+    this.lockedHit = null;
+  }
+
+  fitAll(immediate = false) {
+    const b = this.scene?.bounds;
+    if (!b) return;
+    const minX = b.minX ?? b.x ?? 0;
+    const minY = b.minY ?? b.y ?? 0;
+    const maxX = b.maxX ?? (minX + (b.w ?? 100));
+    const maxY = b.maxY ?? (minY + (b.h ?? 100));
+    this.camera.fitRect(minX, minY, maxX, maxY, 44, immediate, 2.2);
     this._emitCamera();
   }
 
-  /**
-   * Frame the opening ~6–7 layers at a large, legible scale (instead of shrinking
-   * a 4,000px-wide network down to an unreadable 18% strip).
-   */
-  focusStart(immediate = false) {
-    const nodes = this.graph?.nodes || [];
-    if (!nodes.length) return;
-    const sorted = [...nodes].sort((a, b) => getNodeBox(a).x - getNodeBox(b).x);
-    const slice = sorted.slice(0, Math.min(sorted.length, 7));
-    let minX = Infinity;
-    let minY = Infinity;
-    let maxX = -Infinity;
-    let maxY = -Infinity;
-    for (const n of slice) {
-      const b = getNodeBox(n);
-      minX = Math.min(minX, b.x);
-      minY = Math.min(minY, b.y);
-      maxX = Math.max(maxX, b.x + b.w);
-      maxY = Math.max(maxY, b.y + b.h);
-    }
-    this.camera.fitRect(minX - 40, minY - 60, maxX + 40, maxY + 60, 88, immediate, 1.15);
+  focusLayer(index, immediate = false) {
+    const item = this.scene?.items?.[index];
+    if (!item) return;
+    const b = item.bounds || { x: item.x ?? 0, y: item.y ?? 0, w: item.w ?? 120, h: item.h ?? 120 };
+    const minX = b.minX ?? b.x ?? 0;
+    const minY = b.minY ?? b.y ?? 0;
+    const maxX = b.maxX ?? (minX + (b.w ?? 120));
+    const maxY = b.maxY ?? (minY + (b.h ?? 120));
+    this.camera.fitRect(minX, minY, maxX, maxY, 72, immediate, 18.0);
     this._emitCamera();
-  }
-
-  focusNode(nodeId, maxZoom = 2.4) {
-    if (!this.graph || !nodeId) {
-      this.fitGraph(false);
-      return;
-    }
-    const node = this.graph.nodes.find((n) => n.id === nodeId);
-    if (!node) return;
-    const b = getNodeBox(node);
-    this.camera.fitRect(b.x, b.y, b.x + b.w, b.y + b.h, 110, false, maxZoom);
-    this._emitCamera();
-  }
-
-  fitSelectedNode() {
-    this.focusNode(this.selectedNodeId, 2.4);
   }
 
   zoomStep(factor) {
@@ -188,13 +139,10 @@ export class GraphRenderer {
     this.dagCanvas.style.width = `${w}px`;
     this.dagCanvas.style.height = `${h}px`;
 
-    this.glCanvas.style.width = `${w}px`;
-    this.glCanvas.style.height = `${h}px`;
-
     this.camera.setViewport(w, h);
-    if (!this._hasFittedGraph && this.graph?.nodes?.length && w > 100 && h > 100) {
-      this.focusStart(true);
-      this._hasFittedGraph = true;
+    if (!this._hasFitted && this.scene && w > 80 && h > 80) {
+      this.fitAll(true);
+      this._hasFitted = true;
     }
   }
 
@@ -223,7 +171,7 @@ export class GraphRenderer {
     }
 
     this.dagCanvas.addEventListener("pointerdown", (evt) => {
-      if (evt.button !== 0 || this.tourStage) return;
+      if (evt.button !== 0) return;
       this.dagCanvas.setPointerCapture(evt.pointerId);
       const pos = this._getLocalPos(evt);
       this._isPanning = true;
@@ -233,13 +181,7 @@ export class GraphRenderer {
     });
 
     this.dagCanvas.addEventListener("pointermove", (evt) => {
-      if (this.tourStage) {
-        this.tooltip.hide();
-        return;
-      }
       const pos = this._getLocalPos(evt);
-      this._pointerScreen = pos;
-
       if (this._isPanning) {
         const dx = pos.x - this._lastPointer.x;
         const dy = pos.y - this._lastPointer.y;
@@ -250,54 +192,22 @@ export class GraphRenderer {
         return;
       }
 
+      if (!this.scene) {
+        this.hoveredHit = null;
+        this.tooltip.hide();
+        return;
+      }
+
       const world = this.camera.screenToWorld(pos.x, pos.y);
+      const hit = this.world.hitTest(this.scene, world.x, world.y, this.camera.zoom);
+      this.hoveredHit = hit;
 
-      // 1. Check calculated op cells / neuron / weight detail inside zoomed-in layers FIRST
-      const detail = this.dag.hitTestDetail(
-        world.x,
-        world.y,
-        this.graph,
-        this.stepData,
-        this.camera.zoom,
-        this.maxNeurons,
-        { probeLayers: this.probeLayers, timeSec: this._timeSec }
-      );
-      this.hoveredDetail = detail;
-
-      if (detail?.type === "formula") {
-        this.hovered = null;
+      if (hit?.formulaInfo) {
         this.container.classList.add("is-hover-node");
-        this.tooltip.showFormula?.(detail.formulaInfo, pos.x, pos.y, this._width, this._height);
-        return;
-      }
-      if (detail?.type === "neuron") {
-        this.hovered = null;
+        this.tooltip.showFormula(hit.formulaInfo, evt.clientX, evt.clientY, window.innerWidth, window.innerHeight);
+      } else if (hit?.layer) {
         this.container.classList.add("is-hover-node");
-        this.tooltip.showNeuron?.(detail.node, detail.neuronInfo, pos.x, pos.y, this._width, this._height);
-        return;
-      }
-      if (detail?.type === "weight") {
-        this.hovered = null;
-        this.container.classList.add("is-hover-node");
-        this.tooltip.showWeight?.(detail.weightInfo, pos.x, pos.y, this._width, this._height);
-        return;
-      }
-
-      // 2. Fallback to node/edge hit-test
-      const hit = this.dag.hitTest(this.graph, world.x, world.y, this.camera.zoom);
-      this.hovered = hit;
-
-      if (hit?.type === "node") {
-        this.container.classList.add("is-hover-node");
-        const nodeState = this.stepData?.nodes?.[hit.id] || null;
-        this.tooltip.showNode(hit.item, nodeState, pos.x, pos.y, this._width, this._height);
-      } else if (hit?.type === "edge") {
-        this.container.classList.remove("is-hover-node");
-        const gNorm =
-          this.stepData?.nodes?.[hit.item.dst]?.g_stats?.l2 ??
-          this.stepData?.nodes?.[hit.item.src]?.g_stats?.l2 ??
-          null;
-        this.tooltip.showEdge(hit.item, hit.srcNode, hit.dstNode, gNorm, pos.x, pos.y, this._width, this._height);
+        this.tooltip.hide();
       } else {
         this.container.classList.remove("is-hover-node");
         this.tooltip.hide();
@@ -309,16 +219,21 @@ export class GraphRenderer {
       this._isPanning = false;
       this.container.classList.remove("is-panning");
 
-      if (!this._dragMoved) {
+      if (!this._dragMoved && this.scene) {
         const pos = this._getLocalPos(evt);
         const world = this.camera.screenToWorld(pos.x, pos.y);
-        const hit = this.dag.hitTest(this.graph, world.x, world.y, this.camera.zoom);
-        if (hit?.type === "node") {
-          this.selectedNodeId = hit.id;
-          this.onSelectNode(hit.id);
-        } else if (!hit) {
-          this.selectedNodeId = null;
-          this.onSelectNode(null);
+        const hit = this.world.hitTest(this.scene, world.x, world.y, this.camera.zoom);
+        if (hit) {
+          // Toggle lock on clicked cell so user can pan/zoom while tracing upstream path
+          const sameCell =
+            this.lockedHit &&
+            this.lockedHit.nodeIndex === hit.nodeIndex &&
+            this.lockedHit.cell?.id === hit.cell?.id;
+          this.lockedHit = sameCell ? null : hit;
+          this.onSelectLayer(hit.layer, hit.nodeIndex);
+        } else {
+          this.lockedHit = null;
+          this.onSelectLayer(null, -1);
         }
       }
     };
@@ -327,21 +242,18 @@ export class GraphRenderer {
     this.dagCanvas.addEventListener("pointercancel", endPan);
 
     this.dagCanvas.addEventListener("pointerleave", () => {
-      this._pointerScreen = null;
-      this.hovered = null;
-      this.hoveredDetail = null;
+      this.hoveredHit = null;
       this.container.classList.remove("is-hover-node");
       this.tooltip.hide();
     });
 
     this.dagCanvas.addEventListener("dblclick", () => {
-      if (!this.tourStage) this.fitGraph(false);
+      this.fitAll(false);
     });
 
     this.dagCanvas.addEventListener(
       "wheel",
       (evt) => {
-        if (this.tourStage) return;
         evt.preventDefault();
         const pos = this._getLocalPos(evt);
         const factor = Math.exp(-evt.deltaY * 0.0014);
@@ -357,30 +269,28 @@ export class GraphRenderer {
     const tick = (ts) => {
       const dt = Math.min(0.05, Math.max(0.001, (ts - this._lastTs) / 1000));
       this._lastTs = ts;
-      this._timeSec += dt;
+      if (this.animPlaying) {
+        this._timeSec += dt;
+      }
 
       if (this._active) {
         const wasMoving = this.camera.update(dt);
         if (wasMoving) this._emitCamera();
 
-        this.dag.render({
+        this.world.render({
           ctx: this.ctx,
           dpr: this._dpr,
           width: this._width,
           height: this._height,
           camera: this.camera,
-          graph: this.graph,
-          stepData: this.stepData,
-          selectedNodeId: this.selectedNodeId,
-          hovered: this.hovered,
-          hoveredDetail: this.hoveredDetail,
-          flowMode: this.flowMode,
+          scene: this.scene,
+          probeResult: this.probeResult,
+          example: this.example,
+          colorMode: this.colorMode,
+          animPlaying: this.animPlaying,
           timeSec: this._timeSec,
-          pointerScreen: this._pointerScreen,
-          maxNeurons: this.maxNeurons,
-          showMath: this.showMath,
-          tourStage: this.tourStage,
-          probeLayers: this.probeLayers,
+          hoveredCell: this.hoveredHit,
+          lockedCell: this.lockedHit,
         });
       }
 

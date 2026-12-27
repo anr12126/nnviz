@@ -9,12 +9,11 @@
 </head>
 <body>
   <div class="app-shell">
-    <!-- Top Drafting Header Bar -->
+    <!-- Calm, Uncluttered Top Drafting Header Bar -->
     <header class="app-header">
       <div class="header-left">
         <div class="brand" title="nnviz — Neural Network Visualizer">
           <span class="brand-mark">nnviz</span>
-          <span class="brand-sub">drafting bench</span>
         </div>
 
         <div class="run-selector-wrap">
@@ -28,6 +27,28 @@
           <span class="status-dot"></span>
           <span id="status-text">IDLE</span>
         </span>
+
+        <div class="divider-v"></div>
+
+        <!-- Pinned Example Controls -->
+        <div class="example-controls" aria-label="Pinned example">
+          <button id="btn-ex-prev" class="icon-btn" type="button" data-tip="io_prev">‹</button>
+          <button id="btn-ex-shuffle" class="icon-btn" type="button" data-tip="io_shuffle">Shuffle</button>
+          <button id="btn-ex-next" class="icon-btn" type="button" data-tip="io_next">›</button>
+          <select id="ex-digit-select" class="digit-select" aria-label="Filter digit" data-tip="io_digit_pick">
+            <option value="all">All</option>
+            <option value="0">0</option>
+            <option value="1">1</option>
+            <option value="2">2</option>
+            <option value="3">3</option>
+            <option value="4">4</option>
+            <option value="5">5</option>
+            <option value="6">6</option>
+            <option value="7">7</option>
+            <option value="8">8</option>
+            <option value="9">9</option>
+          </select>
+        </div>
       </div>
 
       <nav class="header-center" aria-label="Workspace views">
@@ -35,50 +56,40 @@
           <button class="tab-btn is-active" data-view="graph" role="tab" aria-selected="true" data-tip="ui_tab_graph">
             Graph <span class="tab-key">1</span>
           </button>
-          <button class="tab-btn" data-view="features" role="tab" aria-selected="false" data-tip="ui_tab_features">
-            Features <span class="tab-key">2</span>
-          </button>
-          <button class="tab-btn" data-view="optimizer" role="tab" aria-selected="false" data-tip="ui_tab_optimizer">
-            Optimizer <span class="tab-key">3</span>
-          </button>
           <button class="tab-btn" data-view="probe" role="tab" aria-selected="false" data-tip="ui_tab_probe">
-            Probe <span class="tab-key">4</span>
+            Probe <span class="tab-key">2</span>
           </button>
         </div>
 
-        <div class="layer-stepper" id="layer-stepper" aria-label="Layer step viewer">
-          <button id="btn-layer-prev" class="icon-btn layer-step-btn" type="button" title="Previous layer (←)" data-tip="ui_layer_prev">‹</button>
-          <select id="layer-select" class="layer-select" aria-label="Select layer to inspect fullscreen" data-tip="ui_layer_select">
-            <option value="0">Layer 1 · Loading…</option>
+        <div class="divider-v"></div>
+
+        <div class="layer-stepper" aria-label="Layer navigation">
+          <button id="btn-layer-prev" class="icon-btn layer-step-btn" type="button" data-tip="ui_layer_prev">‹</button>
+          <select id="layer-select" class="layer-select" aria-label="Select layer" data-tip="ui_layer_select">
+            <option value="0">Loading layers…</option>
           </select>
-          <button id="btn-layer-next" class="icon-btn layer-step-btn" type="button" title="Next layer (→)" data-tip="ui_layer_next">›</button>
-          <button id="btn-layer-open" class="layer-open-btn" type="button" title="Zoom camera to selected layer (Enter)" data-tip="ui_layer_open">
-            Focus Layer
-          </button>
+          <button id="btn-layer-next" class="icon-btn layer-step-btn" type="button" data-tip="ui_layer_next">›</button>
+          <button id="btn-zoom-fit" class="icon-btn" type="button" data-tip="ui_zoom_fit">Fit</button>
         </div>
       </nav>
 
       <div class="header-right">
-        <div class="slider-chip" id="neuron-slider-wrap" data-tip="ui_neuron_slider">
-          <label for="neuron-slider" class="slider-label">Detail</label>
-          <input id="neuron-slider" class="neuron-slider" type="range" min="4" max="32" step="2" value="12" />
-          <span id="neuron-slider-val" class="slider-val">12</span>
+        <div id="fidelity-controls" class="segmented" aria-label="Layer detail level">
+          <button class="seg-btn" data-detail="low" type="button" data-tip="ui_fidelity_low">Low</button>
+          <button class="seg-btn is-active" data-detail="medium" type="button" data-tip="ui_fidelity_med">Med</button>
+          <button class="seg-btn" data-detail="high" type="button" data-tip="ui_fidelity_high">High</button>
+          <button class="seg-btn" data-detail="full" type="button" data-tip="ui_fidelity_full">Full</button>
         </div>
 
-        <div id="flow-controls" class="segmented">
-          <button class="seg-btn is-active" data-flow="both" type="button" data-tip="ui_flow_both">Both</button>
-          <button class="seg-btn" data-flow="forward" type="button" data-tip="ui_flow_forward">Fwd</button>
-          <button class="seg-btn" data-flow="gradients" type="button" data-tip="ui_flow_gradients">Grad</button>
-        </div>
+        <button id="btn-color-scale" class="icon-btn" type="button" data-tip="ui_color_scale" aria-pressed="false">
+          Global
+        </button>
 
-        <div id="zoom-controls" class="zoom-group">
-          <button id="btn-zoom-out" class="icon-btn" type="button" data-tip="ui_zoom_out">−</button>
-          <span id="zoom-readout" class="zoom-readout">100%</span>
-          <button id="btn-zoom-in" class="icon-btn" type="button" data-tip="ui_zoom_in">+</button>
-          <button id="btn-zoom-fit" class="icon-btn" type="button" data-tip="ui_zoom_fit">Fit</button>
-        </div>
+        <button id="btn-anim-toggle" class="icon-btn is-active" type="button" data-tip="ui_anim_toggle" aria-pressed="true">
+          Anim
+        </button>
 
-        <div class="divider-v"></div>
+        <span id="zoom-readout" class="zoom-readout" data-tip="ui_hud_lod">100%</span>
 
         <button id="btn-toggle-inspector" class="icon-btn is-active" type="button" data-tip="ui_toggle_inspector" aria-pressed="true">
           Inspector
@@ -89,49 +100,26 @@
     <!-- Main Workspace -->
     <main class="app-main">
       <section class="stage">
-        <!-- View 1: Computation Graph Canvas -->
+        <!-- View 1: Infinite-Zoom Pure Vector Canvas -->
         <div id="view-graph" class="view-pane view-graph is-active">
           <div id="canvas-stack" class="canvas-stack">
-            <canvas id="gl-canvas" class="canvas-layer"></canvas>
             <canvas id="dag-canvas" class="canvas-layer"></canvas>
 
-            <!-- First-visit Beginner Onboarding Banner -->
-            <div id="onboarding-banner" class="onboarding-banner" role="region" aria-label="Quick start guide">
-              <div class="onboarding-items">
-                <span class="onboarding-tag">START HERE</span>
-                <span class="onboarding-step"><strong>1.</strong> Click any layer or press → to zoom in</span>
-                <span class="onboarding-sep">·</span>
-                <span class="onboarding-step"><strong>2.</strong> Shuffle examples on the left</span>
-                <span class="onboarding-sep">·</span>
-                <span class="onboarding-step"><strong>3.</strong> Hover any cell for a color-coded formula</span>
-              </div>
-              <button id="btn-dismiss-onboarding" class="onboarding-close" type="button" aria-label="Dismiss guide">✕</button>
-            </div>
-
-            <div class="canvas-hud canvas-hud-tl">
-              <span class="hud-chip" id="hud-model" data-tip="ui_hud_model">NO MODEL</span>
-              <span class="hud-chip" id="hud-lod" data-tip="ui_hud_lod">LOD <strong>MESO</strong></span>
-            </div>
-
             <div class="canvas-hud canvas-hud-bl">
-              <span class="hud-chip is-interactive" data-tip="ui_legend_slate"><span class="legend-swatch slate"></span> Forward / +w</span>
-              <span class="hud-chip is-interactive" data-tip="ui_legend_vermilion"><span class="legend-swatch vermilion"></span> Grad / −w</span>
-              <span class="hud-chip is-interactive" data-tip="ui_legend_ochre"><span class="legend-swatch ochre"></span> Act / Select</span>
-              <span class="hud-chip is-interactive" data-tip="ui_legend_sage"><span class="legend-swatch sage"></span> Healthy / Skip</span>
+              <span class="hud-chip is-interactive" data-tip="ui_legend_slate"><span class="legend-swatch slate"></span> Positive (+)</span>
+              <span class="hud-chip is-interactive" data-tip="ui_legend_vermilion"><span class="legend-swatch vermilion"></span> Negative (−)</span>
+              <span class="hud-chip is-interactive" data-tip="ui_legend_ochre"><span class="legend-swatch ochre"></span> Active / Bias</span>
+              <span class="hud-chip is-interactive" data-tip="ui_legend_sage"><span class="legend-swatch sage"></span> Output / Top Guess</span>
             </div>
 
             <div class="canvas-hud canvas-hud-br">
-              <span class="hud-chip is-interactive" id="hud-render-mode" data-tip="ui_render_mode">CANVAS2D</span>
+              <span class="hud-chip" id="hud-model" data-tip="ui_hud_model">NO MODEL</span>
             </div>
-
-            <!-- Live Input -> Output Bookend Cards -->
-            <div id="io-input-host" class="io-host io-host-left"></div>
-            <div id="io-output-host" class="io-host io-host-right"></div>
 
             <div id="canvas-empty" class="canvas-empty">
               <div class="empty-card">
                 <h2>No recording selected</h2>
-                <p>Serve a <code>.nnviz</code> recording or a directory of runs, or attach live streaming to a training script.</p>
+                <p>Serve a <code>.nnviz</code> recording or a directory of runs.</p>
                 <code>python -m nnviz serve runs/</code>
               </div>
             </div>
@@ -140,35 +128,36 @@
           </div>
         </div>
 
-        <!-- View 2: Feature Filmstrip -->
-        <div id="view-features" class="view-pane">
-          <div id="panel-features" class="panel-fill"></div>
-        </div>
-
-        <!-- View 3: Optimizer Telemetry -->
-        <div id="view-optimizer" class="view-pane">
-          <div id="panel-optimizer" class="panel-fill"></div>
-        </div>
-
-        <!-- View 4: Interactive Probe -->
+        <!-- View 2: Interactive Draw & Probe -->
         <div id="view-probe" class="view-pane">
           <div id="panel-probe" class="panel-fill"></div>
         </div>
       </section>
 
-      <!-- Collapsible Right Inspector Sheet -->
-      <aside id="inspector-drawer" class="inspector-drawer" aria-label="Layer Inspector">
-        <div id="panel-inspector"></div>
+      <!-- Collapsible Right Telemetry Drawer (Inspector | Features | Optimizer) -->
+      <aside id="inspector-drawer" class="inspector-drawer" aria-label="Telemetry Drawer">
+        <div class="drawer-tabs" role="tablist">
+          <button class="drawer-tab is-active" data-drawer="inspector" role="tab" aria-selected="true" data-tip="ui_drawer_inspector">Inspector</button>
+          <button class="drawer-tab" data-drawer="features" role="tab" aria-selected="false" data-tip="ui_drawer_features">Features</button>
+          <button class="drawer-tab" data-drawer="optimizer" role="tab" aria-selected="false" data-tip="ui_drawer_optimizer">Optimizer</button>
+        </div>
+        <div id="drawer-inspector" class="drawer-pane is-active">
+          <div id="panel-inspector"></div>
+        </div>
+        <div id="drawer-features" class="drawer-pane">
+          <div id="panel-features" class="panel-fill"></div>
+        </div>
+        <div id="drawer-optimizer" class="drawer-pane">
+          <div id="panel-optimizer" class="panel-fill"></div>
+        </div>
       </aside>
     </main>
 
-    <!-- Bottom Timeline Ruler -->
+    <!-- Bottom Timeline Ruler (Pinned Example Loss + Dataset Val-Acc) -->
     <footer class="app-timeline">
       <div id="panel-timeline" class="panel-fill"></div>
     </footer>
   </div>
-
-  <div id="layer-stage-host" class="layer-stage-host is-hidden" aria-label="Fullscreen Layer Stage"></div>
 
   <div id="toast-banner" class="toast-banner" role="alert"></div>
 

@@ -258,8 +258,8 @@ export function createTimelinePanel(container, callbacks = {}) {
     <div class="nnviz-tl-track-wrap" data-role="track" data-tip="panel_timeline_scrubber">
       <canvas class="nnviz-tl-canvas"></canvas>
       <div class="nnviz-tl-legend">
-        <span class="leg-loss">ERROR (LOSS)</span>
-        <span class="leg-acc">ACCURACY</span>
+        <span class="leg-loss" data-lbl="leg-loss">ERROR (LOSS)</span>
+        <span class="leg-acc" data-lbl="leg-acc">ACCURACY</span>
       </div>
     </div>
     <div class="nnviz-tl-readout">
@@ -272,8 +272,12 @@ export function createTimelinePanel(container, callbacks = {}) {
         <span class="nnviz-tl-metric-val" data-val="epoch">—</span>
       </div>
       <div class="nnviz-tl-metric">
-        <span class="nnviz-tl-metric-label">Error (Loss)</span>
+        <span class="nnviz-tl-metric-label" data-lbl="loss">Error (Loss)</span>
         <span class="nnviz-tl-metric-val is-loss" data-val="loss">—</span>
+      </div>
+      <div class="nnviz-tl-metric" data-role="guess-cell" style="display:none">
+        <span class="nnviz-tl-metric-label">Guess</span>
+        <span class="nnviz-tl-metric-val" data-val="guess">—</span>
       </div>
       <div class="nnviz-tl-metric">
         <span class="nnviz-tl-metric-label" data-lbl="acc">Accuracy</span>
@@ -298,11 +302,18 @@ export function createTimelinePanel(container, callbacks = {}) {
   const valStep = root.querySelector('[data-val="step"]');
   const valEpoch = root.querySelector('[data-val="epoch"]');
   const valLoss = root.querySelector('[data-val="loss"]');
+  const lblLoss = root.querySelector('[data-lbl="loss"]');
+  const legLoss = root.querySelector('[data-lbl="leg-loss"]');
+  const legAcc = root.querySelector('[data-lbl="leg-acc"]');
+  const guessCell = root.querySelector('[data-role="guess-cell"]');
+  const valGuess = root.querySelector('[data-val="guess"]');
   const valAcc = root.querySelector('[data-val="acc"]');
   const lblAcc = root.querySelector('[data-lbl="acc"]');
   const lblLive = root.querySelector('[data-lbl="live"]');
 
   let timeline = [];
+  let exampleCurve = [];
+  let exampleByStep = new Map();
   let currentStep = null;
   let currentStepData = null;
   let isPlaying = false;
@@ -310,6 +321,10 @@ export function createTimelinePanel(container, callbacks = {}) {
   let liveLocked = true;
   let isScrubbing = false;
   let hoverIdx = -1;
+
+  function hasExampleCurve() {
+    return exampleCurve.length > 0 && exampleCurve.some((p) => p.loss != null && Number.isFinite(p.loss));
+  }
 
   function renderPlayIcon() {
     if (isPlaying) {
@@ -354,21 +369,36 @@ export function createTimelinePanel(container, callbacks = {}) {
     const d = currentStepData || entry;
     const stepVal = d?.step ?? currentStep;
     const epochVal = d?.epoch ?? entry?.epoch;
-    const lossVal = d?.loss ?? entry?.loss;
+    const exPt = stepVal != null ? exampleByStep.get(Number(stepVal)) : null;
+    const usingEx = hasExampleCurve();
+
+    const lossVal = (usingEx && exPt?.loss != null) ? exPt.loss : (d?.loss ?? entry?.loss);
     const valAccNum = d?.val_acc ?? entry?.val_acc;
     const trainAccNum = d?.train_acc ?? entry?.train_acc;
 
     valStep.textContent = stepVal != null ? String(stepVal) : '—';
     valEpoch.textContent = epochVal != null ? String(epochVal) : '—';
+    lblLoss.textContent = usingEx ? 'Example Loss' : 'Error (Loss)';
+    legLoss.textContent = usingEx ? 'EXAMPLE LOSS' : 'ERROR (LOSS)';
+    legAcc.textContent = usingEx ? 'VAL ACC' : 'ACCURACY';
     valLoss.textContent = fmtNum(lossVal, 3);
+
+    if (exPt && exPt.pred != null) {
+      guessCell.style.display = 'flex';
+      const conf = exPt.confidence != null ? ` (${(exPt.confidence * 100).toFixed(0)}%)` : '';
+      valGuess.textContent = `${exPt.pred}${conf}`;
+    } else {
+      guessCell.style.display = 'none';
+    }
+
     if (valAccNum != null) {
-      lblAcc.textContent = 'Accuracy';
+      lblAcc.textContent = usingEx ? 'Val Acc' : 'Accuracy';
       valAcc.textContent = fmtAcc(valAccNum);
     } else if (trainAccNum != null) {
       lblAcc.textContent = 'Train Acc';
       valAcc.textContent = fmtAcc(trainAccNum);
     } else {
-      lblAcc.textContent = 'Accuracy';
+      lblAcc.textContent = usingEx ? 'Val Acc' : 'Accuracy';
       valAcc.textContent = '—';
     }
 
@@ -461,18 +491,26 @@ export function createTimelinePanel(container, callbacks = {}) {
     const sparkBot = rulerY - 3;
     const sparkH = Math.max(4, sparkBot - sparkTop);
 
-    // Loss sparkline (vermilion)
-    const losses = timeline.map((t) => t.loss).filter((v) => v != null && Number.isFinite(v));
+    // Loss sparkline (vermilion): prefers pinned example loss curve when present
+    const useEx = hasExampleCurve();
+    const lossSeries = timeline.map((t, i) => {
+      if (useEx) {
+        const pt = exampleByStep.get(Number(t.step)) || (exampleCurve.length === n ? exampleCurve[i] : null);
+        return pt?.loss ?? null;
+      }
+      return t.loss;
+    });
+    const losses = lossSeries.filter((v) => v != null && Number.isFinite(v));
     if (losses.length >= 2) {
       const minL = Math.min(...losses);
       const maxL = Math.max(...losses);
       const span = Math.max(1e-6, maxL - minL);
       ctx.strokeStyle = vermilion;
-      ctx.lineWidth = 1.25;
+      ctx.lineWidth = useEx ? 1.6 : 1.25;
       ctx.beginPath();
       let started = false;
       for (let i = 0; i < n; i++) {
-        const v = timeline[i].loss;
+        const v = lossSeries[i];
         if (v == null || !Number.isFinite(v)) continue;
         const x = xFor(i);
         const y = sparkBot - ((v - minL) / span) * sparkH;
@@ -654,6 +692,17 @@ export function createTimelinePanel(container, callbacks = {}) {
           val_acc: stepData.val_acc ?? null,
           lr: stepData.lr ?? null,
         });
+      }
+      updateReadout();
+      draw();
+    },
+    setExampleCurve(points) {
+      exampleCurve = Array.isArray(points) ? points : [];
+      exampleByStep = new Map();
+      for (const p of exampleCurve) {
+        if (p && p.step != null) {
+          exampleByStep.set(Number(p.step), p);
+        }
       }
       updateReadout();
       draw();

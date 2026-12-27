@@ -655,6 +655,78 @@ export const EXPLAINER = {
     why: "A tall sage bar means high confidence; split bars mean the network is unsure between candidates.",
     formula: "p_i = softmax(logits)_i = exp(z_i) / Σ exp(z_j)",
   },
+  ui_fidelity_low: {
+    title: "Low Detail",
+    category: "View",
+    what: "Shows a compact slice of channels and neurons for a super clean overview.",
+    why: "Best for grasping the big picture quickly without clutter.",
+  },
+  ui_fidelity_med: {
+    title: "Medium Detail",
+    category: "View",
+    what: "Shows a balanced sample of real feature maps, kernels, and neurons.",
+    why: "Good everyday balance between readability and seeing real internal structure.",
+  },
+  ui_fidelity_high: {
+    title: "High Detail",
+    category: "View",
+    what: "Shows up to 32 channels and 64 neurons per layer with crisp real numbers.",
+    why: "Great for inspecting how many different patterns a layer looks for.",
+  },
+  ui_fidelity_full: {
+    title: "Full Exact Scale",
+    category: "View",
+    what: "Renders the entire real layer without hiding channels or neurons.",
+    why: "Lets you see the true size of the network—nothing faked or omitted.",
+  },
+  ui_color_scale: {
+    title: "Color Scale (Global / Layer)",
+    category: "View",
+    what: "Switches between one shared color scale across the whole network or each layer scaled on its own.",
+    why: "Global mode makes the same shade of slate or vermilion mean the exact same number everywhere.",
+  },
+  ui_anim_toggle: {
+    title: "Animate Sliding Windows",
+    category: "View",
+    what: "Plays or pauses the gentle stepping window on Conv and Pool layers.",
+    why: "Static numbers stay calm; only sliding math operations move when you want to watch them step.",
+  },
+  ui_layer_prev: {
+    title: "Previous Layer",
+    category: "Navigate",
+    what: "Smoothly glides the camera to the previous layer in the network.",
+    why: "Walk step-by-step from raw input pixels to final probabilities.",
+  },
+  ui_layer_next: {
+    title: "Next Layer",
+    category: "Navigate",
+    what: "Smoothly glides the camera to the next layer in the network.",
+    why: "Watch how each layer transforms the exact numbers for the pinned example.",
+  },
+  ui_layer_select: {
+    title: "Jump to Layer",
+    category: "Navigate",
+    what: "Lists every layer in execution order with its real output shape.",
+    why: "Pick any layer to fly straight to its exact matrices and neurons.",
+  },
+  ui_drawer_inspector: {
+    title: "Inspector Sheet",
+    category: "Panel",
+    what: "Shows distributions, activation curves, and optimizer stats for the selected layer.",
+    why: "Complements the visual canvas with summary charts and exact numbers.",
+  },
+  ui_drawer_features: {
+    title: "Feature Maps Strip",
+    category: "Panel",
+    what: "Shows a compact side-by-side filmstrip of conv kernels and feature maps.",
+    why: "Handy for comparing patterns across channels quickly.",
+  },
+  ui_drawer_optimizer: {
+    title: "Optimizer Telemetry",
+    category: "Panel",
+    what: "Shows training curves, gradient norms, and layer health across steps.",
+    why: "Helps diagnose vanishing gradients, asleep neurons, or learning-rate issues.",
+  },
 };
 
 const FALLBACK_EXPLAINER = {

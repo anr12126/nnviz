@@ -113,6 +113,26 @@ export class NnvizTransport {
     return body;
   }
 
+  async getExampleCurve(runId, { pixels, label = null, normalize = false } = {}) {
+    const res = await fetch(
+      this._api(`/api/run/${encodeURIComponent(runId)}/example_curve`),
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pixels, label, normalize }),
+      }
+    );
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const msg = body.error || body.message || `Example curve unavailable (${res.status})`;
+      const err = new Error(msg);
+      err.status = res.status;
+      err.body = body;
+      throw err;
+    }
+    return body;
+  }
+
   connectLive() {
     if (this._ws && (this._ws.readyState === WebSocket.OPEN || this._ws.readyState === WebSocket.CONNECTING)) {
       return;

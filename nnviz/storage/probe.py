@@ -160,20 +160,46 @@ def _tensor_stats(t: torch.Tensor) -> dict[str, float]:
     }
 
 
+DETAIL_CAPS: dict[str, dict[str, Optional[int]]] = {
+    "low": {"in_ch": 2, "out_ch": 6, "vec": 8, "weight": 8, "kernel": 6, "kvol_ch": 3, "bias": 8},
+    "medium": {"in_ch": 4, "out_ch": 12, "vec": 16, "weight": 16, "kernel": 12, "kvol_ch": 4, "bias": 16},
+    "high": {"in_ch": 8, "out_ch": 32, "vec": 64, "weight": 32, "kernel": 32, "kvol_ch": 8, "bias": 64},
+    "full": {"in_ch": None, "out_ch": None, "vec": None, "weight": None, "kernel": None, "kvol_ch": None, "bias": None},
+}
+
+
+def _resolve_detail_caps(detail: str) -> dict[str, Optional[int]]:
+    key = str(detail or "medium").strip().lower()
+    if key not in DETAIL_CAPS:
+        key = "medium"
+    return DETAIL_CAPS[key]
+
+
 def _preview_slice(
     t: torch.Tensor,
-    max_channels: int = 12,
-    max_vec: int = 32,
+    max_channels: Optional[int] = 12,
+    max_vec: Optional[int] = 32,
     decimals: int = 3,
 ) -> Any:
     s = _strip_batch(t).detach().float().cpu().numpy()
     s = np.nan_to_num(s, nan=0.0, posinf=0.0, neginf=0.0)
     if s.ndim == 3:
-        return np.round(s[:max_channels], decimals).tolist()
+        sliced = s if max_channels is None else s[:max_channels]
+        return np.round(sliced, decimals).tolist()
     if s.ndim == 2:
         return np.round(s, decimals).tolist()
-    flat = s.ravel()[:max_vec]
+    flat = s.ravel() if max_vec is None else s.ravel()[:max_vec]
     return np.round(flat, decimals).tolist()
+
+
+def _max_abs_of_preview(preview: Any) -> float:
+    if preview is None:
+        return 0.0
+    arr = np.asarray(preview, dtype=np.float32)
+    if arr.size == 0:
+        return 0.0
+    arr = np.nan_to_num(arr, nan=0.0, posinf=0.0, neginf=0.0)
+    return float(np.abs(arr).max())
 
 
 def _infer_io_counts(module: nn.Module, inp_s: torch.Tensor, out_s: torch.Tensor) -> tuple[int, int]:
@@ -186,6 +212,18 @@ def _infer_io_counts(module: nn.Module, inp_s: torch.Tensor, out_s: torch.Tensor
     return total_in, total_out
 
 
+def _prepare_input_tensor(input_tensor: torch.Tensor | np.ndarray, device: torch.device) -> torch.Tensor:
+    if isinstance(input_tensor, np.ndarray):
+        x = torch.from_numpy(input_tensor.astype(np.float32))
+    else:
+        x = input_tensor.detach().clone().to(dtype=torch.float32)
+    if x.ndim == 2:
+        x = x.unsqueeze(0).unsqueeze(0)
+    elif x.ndim == 3:
+        x = x.unsqueeze(0)
+    return x.to(device)
+
+
 def probe_step(
     reader: RunReader,
     model_builder_or_model: Union[nn.Module, Callable[[], nn.Module]],
@@ -193,15 +231,18 @@ def probe_step(
     input_tensor: torch.Tensor | np.ndarray,
     target_class: Optional[int] = None,
     max_feature_maps: int = 8,
+    detail: str = "medium",
 ) -> dict[str, Any]:
     """Restore model weights at ``step_index`` and run forward + saliency probe.
 
     Computes Grad-CAM on the last ``nn.Conv2d`` layer if present, otherwise
     falls back to input-gradient saliency, and captures real per-layer forward
-    data across every leaf module for the fullscreen layer-by-layer stage.
+    data across every leaf module at the requested ``detail`` tier
+    (``"low" | "medium" | "high" | "full"``).
 
     Returns a JSON-serializable dict with:
     - ``step`` / ``epoch``
+    - ``logits`` (list of raw class scores)
     - ``probs`` (list of class probabilities)
     - ``prediction`` (argmax class index)
     - ``confidence`` (probability of predicted class)
@@ -209,27 +250,17 @@ def probe_step(
     - ``saliency_method`` (``"grad_cam"`` or ``"input_grad"``)
     - ``grad_cam`` (2D list of floats in ``[0, 1]``)
     - ``feature_maps`` (dict of layer_name -> list of 2D float grids)
-    - ``layers`` (ordered list of real per-layer forward/weight previews)
+    - ``global_max_abs`` (max absolute value across previewed activations)
+    - ``layers`` (ordered list of real per-layer forward/weight previews, ending with ``softmax``)
     """
+    caps = _resolve_detail_caps(detail)
     model = _resolve_model(model_builder_or_model)
     step = restore_model_weights(reader, model, step_index)
 
     model.eval()
     device = next(model.parameters(), torch.tensor(0.0)).device
 
-    if isinstance(input_tensor, np.ndarray):
-        x = torch.from_numpy(input_tensor.astype(np.float32))
-    else:
-        x = input_tensor.detach().clone().to(dtype=torch.float32)
-
-    if x.ndim == 2:
-        # (H, W) -> (1, 1, H, W)
-        x = x.unsqueeze(0).unsqueeze(0)
-    elif x.ndim == 3:
-        # (C, H, W) -> (1, C, H, W)
-        x = x.unsqueeze(0)
-
-    x = x.to(device)
+    x = _prepare_input_tensor(input_tensor, device)
     x.requires_grad_(True)
 
     spatial_h, spatial_w = (int(x.shape[-2]), int(x.shape[-1])) if x.ndim == 4 else (1, int(x.shape[-1]))
@@ -273,23 +304,47 @@ def probe_step(
                 "total_in": total_in,
                 "total_out": total_out,
                 **stats,
-                "in_preview": _preview_slice(inp_t, max_channels=2, max_vec=32, decimals=3),
-                "out_preview": _preview_slice(out, max_channels=12, max_vec=32, decimals=3),
+                "in_preview": _preview_slice(
+                    inp_t, max_channels=caps["in_ch"], max_vec=caps["vec"], decimals=3
+                ),
+                "out_preview": _preview_slice(
+                    out, max_channels=caps["out_ch"], max_vec=caps["vec"], decimals=3
+                ),
             }
 
             if op_kind == "linear" and isinstance(module, nn.Linear):
                 w = module.weight.detach().float().cpu().numpy()
-                rec["weight_slice"] = np.round(w[:32, :32], 4).tolist()
+                w_cap = caps["weight"]
+                if w_cap is None:
+                    if total_in * total_out > 200_000:
+                        r_cap = min(total_out, 64)
+                        c_cap = min(total_in, 64)
+                        w_slice = w[:r_cap, :c_cap]
+                    else:
+                        w_slice = w
+                else:
+                    w_slice = w[:w_cap, :w_cap]
+                rec["weight_slice"] = np.round(w_slice, 3).tolist()
                 if module.bias is not None:
                     b = module.bias.detach().float().cpu().numpy()
-                    rec["bias_slice"] = np.round(b[:32], 4).tolist()
+                    b_cap = caps["bias"]
+                    rec["bias_slice"] = np.round(b if b_cap is None else b[:b_cap], 3).tolist()
             elif op_kind == "conv" and isinstance(module, nn.Conv2d):
                 w = module.weight.detach().float().cpu().numpy()
-                # First input channel for each output kernel (<= 24 filters)
-                rec["kernel_tiles"] = np.round(w[:24, 0], 4).tolist()
+                k_cap = caps["kernel"]
+                k_tiles = w[:, 0] if k_cap is None else w[:k_cap, 0]
+                rec["kernel_tiles"] = np.round(k_tiles, 3).tolist()
+                rec["in_channels"] = int(module.in_channels)
+                rec["out_channels"] = int(module.out_channels)
+                rec["kernel_size"] = [int(w.shape[2]), int(w.shape[3])]
+                if module.in_channels > 1:
+                    kv_cap = caps["kvol_ch"]
+                    k_vol = w[0, :] if kv_cap is None else w[0, :kv_cap]
+                    rec["kernel_volume"] = np.round(k_vol, 3).tolist()
                 if module.bias is not None:
                     b = module.bias.detach().float().cpu().numpy()
-                    rec["bias_slice"] = np.round(b[:32], 4).tolist()
+                    b_cap = caps["bias"]
+                    rec["bias_slice"] = np.round(b if b_cap is None else b[:b_cap], 3).tolist()
 
             layer_records.append(rec)
 
@@ -324,8 +379,11 @@ def probe_step(
         if logits.ndim == 1:
             logits = logits.unsqueeze(0)
 
-        probs_tensor = F.softmax(logits, dim=-1)[0].detach().cpu()
+        logits_tensor = logits[0].detach().cpu()
+        logits_list = [round(float(v), 4) for v in logits_tensor.tolist()]
+        probs_tensor = F.softmax(logits_tensor, dim=-1)
         probs = [float(p) for p in probs_tensor.tolist()]
+        probs_rounded = [round(float(p), 4) for p in probs]
         prediction = int(torch.argmax(probs_tensor).item())
         confidence = float(probs_tensor[prediction].item())
 
@@ -401,14 +459,44 @@ def probe_step(
             "total_in": int(x_s.numel()),
             "total_out": int(x_s.numel()),
             **in_stats,
-            "in_preview": _preview_slice(x, max_channels=8, max_vec=32),
-            "out_preview": _preview_slice(x, max_channels=8, max_vec=32),
+            "in_preview": _preview_slice(x, max_channels=caps["in_ch"], max_vec=caps["vec"], decimals=3),
+            "out_preview": _preview_slice(x, max_channels=caps["in_ch"], max_vec=caps["vec"], decimals=3),
         }
-        layers = [input_entry, *layer_records]
+
+        # Synthetic final Softmax Probabilities entry
+        n_cls = len(probs)
+        softmax_entry: dict[str, Any] = {
+            "id": "softmax",
+            "name": "Softmax Probabilities",
+            "module_type": "Softmax",
+            "op_kind": "softmax",
+            "input_shape": [n_cls],
+            "output_shape": [n_cls],
+            "params": 0,
+            "total_in": n_cls,
+            "total_out": n_cls,
+            "act_min": round(float(min(probs)) if probs else 0.0, 4),
+            "act_max": round(float(max(probs)) if probs else 0.0, 4),
+            "act_mean": round(float(sum(probs) / n_cls) if n_cls else 0.0, 4),
+            "act_zero_pct": 0.0,
+            "in_preview": logits_list,
+            "out_preview": probs_rounded,
+        }
+
+        layers = [input_entry, *layer_records, softmax_entry]
+
+        global_max_abs = 0.0
+        for rec in layers:
+            global_max_abs = max(
+                global_max_abs,
+                _max_abs_of_preview(rec.get("out_preview")),
+                _max_abs_of_preview(rec.get("in_preview")),
+            )
 
         return {
             "step": int(step.get("step", step_index)),
             "epoch": int(step.get("epoch", 0)),
+            "logits": logits_list,
             "probs": probs,
             "prediction": prediction,
             "confidence": confidence,
@@ -417,8 +505,69 @@ def probe_step(
             "saliency_layer": conv_name if saliency_method == "grad_cam" else "input",
             "grad_cam": np.round(heatmap, 4).tolist(),
             "feature_maps": feature_maps,
+            "global_max_abs": round(global_max_abs, 4),
             "layers": layers,
         }
     finally:
         for h in handles:
             h.remove()
+
+
+def compute_example_loss_curve(
+    reader: RunReader,
+    model_builder_or_model: Union[nn.Module, Callable[[], nn.Module]],
+    input_tensor: torch.Tensor | np.ndarray,
+    label: Optional[int] = None,
+) -> list[dict[str, Any]]:
+    """Evaluate a single example across every recorded step in ``reader``.
+
+    Reuses a single model instance with ``torch.no_grad()`` (no Grad-CAM) for
+    fast interactive timeline curves.
+    """
+    model = _resolve_model(model_builder_or_model)
+    model.eval()
+    device = next(model.parameters(), torch.tensor(0.0)).device
+    x = _prepare_input_tensor(input_tensor, device)
+
+    target_t: Optional[torch.Tensor] = None
+    label_int: Optional[int] = int(label) if label is not None else None
+    if label_int is not None:
+        target_t = torch.tensor([label_int], dtype=torch.long, device=device)
+
+    points: list[dict[str, Any]] = []
+    timeline = reader.timeline()
+    for entry in timeline:
+        step_idx = int(entry.get("step", 0))
+        epoch_idx = int(entry.get("epoch", 0))
+        try:
+            restore_model_weights(reader, model, step_idx)
+        except Exception:
+            continue
+
+        model.eval()
+        with torch.no_grad():
+            logits = model(x)
+            if logits.ndim == 1:
+                logits = logits.unsqueeze(0)
+            probs = F.softmax(logits, dim=-1)[0]
+            pred = int(torch.argmax(probs).item())
+            confidence = float(probs[pred].item())
+
+            loss_val: Optional[float] = None
+            true_prob: Optional[float] = None
+            if target_t is not None and label_int is not None and 0 <= label_int < logits.shape[-1]:
+                loss_val = round(float(F.cross_entropy(logits, target_t).item()), 4)
+                true_prob = round(float(probs[label_int].item()), 4)
+
+        points.append(
+            {
+                "step": step_idx,
+                "epoch": epoch_idx,
+                "loss": loss_val,
+                "pred": pred,
+                "confidence": round(confidence, 4),
+                "true_prob": true_prob,
+            }
+        )
+
+    return points

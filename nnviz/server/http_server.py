@@ -24,6 +24,7 @@ SERVER_VERSION = "0.1.0"
 _RE_RUN_META = re.compile(r"^/api/run/([^/]+)/meta$")
 _RE_RUN_STEP = re.compile(r"^/api/run/([^/]+)/step/(\d+)$")
 _RE_RUN_PROBE = re.compile(r"^/api/run/([^/]+)/step/(\d+)/probe$")
+_RE_RUN_EXAMPLE_CURVE = re.compile(r"^/api/run/([^/]+)/example_curve$")
 
 CORS_HEADERS = (
     ("Access-Control-Allow-Origin", "*"),
@@ -314,6 +315,22 @@ class NNVizServer:
                     "application/json; charset=utf-8",
                 )
             return _build_response(200, step_bytes, "application/octet-stream")
+
+        m_curve = _RE_RUN_EXAMPLE_CURVE.match(path)
+        if m_curve:
+            if method != "POST":
+                return _build_response(405, json_bytes({"error": "method_not_allowed"}), "application/json; charset=utf-8")
+            run_id = urllib.parse.unquote(m_curve.group(1))
+            try:
+                parsed_body = json.loads(body.decode("utf-8")) if body else {}
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                return _build_response(
+                    400,
+                    json_bytes({"error": "bad_request", "message": f"Invalid JSON: {exc}"}),
+                    "application/json; charset=utf-8",
+                )
+            status, payload = self.app.run_example_curve(run_id, parsed_body)
+            return _build_response(status, json_bytes(payload), "application/json; charset=utf-8")
 
         m_probe = _RE_RUN_PROBE.match(path)
         if m_probe:

@@ -4,8 +4,8 @@
 
 export const LOD_MACRO_MAX = 0.55;
 export const LOD_MICRO_MIN = 1.25;
-export const MIN_ZOOM = 0.14;
-export const MAX_ZOOM = 8.0;
+export const MIN_ZOOM = 0.04;
+export const MAX_ZOOM = 64.0;
 
 export class Camera {
   constructor() {
@@ -24,7 +24,7 @@ export class Camera {
     this.height = 600;
 
     // Damping stiffness (1/s)
-    this.stiffness = 14.0;
+    this.stiffness = 16.0;
   }
 
   setViewport(width, height) {
