@@ -46,8 +46,13 @@ function fmtShape(shape) {
 function fmtNum(v, digits = 2) {
   if (!Number.isFinite(v)) return "0";
   const abs = Math.abs(v);
-  if (abs === 0) return "0.00";
+  if (abs < 1e-9) return "0";
   const sign = v < 0 ? "−" : "";
+  if (abs < 0.01) {
+    const exp = Math.floor(Math.log10(abs));
+    const mant = abs / Math.pow(10, exp);
+    return `${sign}${mant.toFixed(1)}e${exp}`;
+  }
   if (abs >= 100) return `${sign}${abs.toFixed(0)}`;
   if (abs >= 10) return `${sign}${abs.toFixed(1)}`;
   return `${sign}${abs.toFixed(digits)}`;
@@ -1163,11 +1168,14 @@ function drawMatrix2D(ctx, grid, x, y, cell, maxAbs, zoom, hl, borderColor) {
         ctx.strokeRect(x + c * cell, y + r * cell, cell, cell);
       }
       if (showNums) {
+        const label = fmtNum(v, 2);
+        const fitByWidth = (cell * 0.86) / Math.max(2.4, label.length * 0.62);
+        const fontPx = clamp(Math.min(cell * 0.36, fitByWidth), 2.0, cell * 0.40);
         ctx.fillStyle = f.fg;
-        ctx.font = `600 ${clamp(cell * 0.34, 3, 10)}px ${FONT_MONO}`;
+        ctx.font = `600 ${fontPx.toFixed(2)}px ${FONT_MONO}`;
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
-        ctx.fillText(fmtNum(v, 2), x + (c + 0.5) * cell, y + (r + 0.5) * cell);
+        ctx.fillText(label, x + (c + 0.5) * cell, y + (r + 0.5) * cell);
       }
     }
   }
