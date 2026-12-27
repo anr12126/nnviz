@@ -30,7 +30,7 @@ const state = {
   isLive: false,
   liveLock: true,
   detail: "medium", // low | medium | high | full
-  colorMode: "global", // global | layer
+  colorMode: "layer", // global | layer
   animPlaying: true,
   animSpeed: 4,
   lastProbeResult: null,

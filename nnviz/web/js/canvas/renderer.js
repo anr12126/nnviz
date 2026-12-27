@@ -14,7 +14,7 @@ export class GraphRenderer {
     tooltipEl,
     onSelectLayer,
     onCameraChange,
-    colorMode = "global",
+    colorMode = "layer",
     animPlaying = true,
     animSpeed = 4.0,
   }) {
