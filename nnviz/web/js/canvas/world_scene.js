@@ -88,10 +88,37 @@ function to1D(preview) {
   return out;
 }
 
-function layerMaxAbs(layer) {
+function layerMaxAbs(layer, item = null) {
+  let mx = 0;
+  if (item) {
+    if (Array.isArray(item.maps) && item.maps.length > 0) {
+      for (const m of item.maps) {
+        if (!is2D(m?.grid)) continue;
+        for (let r = 0; r < m.grid.length; r++) {
+          for (let c = 0; c < m.grid[r].length; c++) {
+            const v = Math.abs(Number(m.grid[r][c]) || 0);
+            if (v > mx) mx = v;
+          }
+        }
+      }
+    }
+    if (Array.isArray(item.bars) && item.bars.length > 0) {
+      for (const b of item.bars) {
+        const v = Math.abs(Number(b?.val) || 0);
+        if (v > mx) mx = v;
+      }
+    }
+    if (Array.isArray(item.neurons) && item.neurons.length > 0) {
+      for (const n of item.neurons) {
+        const v = Math.abs(Number(n?.val) || 0);
+        if (v > mx) mx = v;
+      }
+    }
+  }
+  if (mx > 1e-4) return mx;
   const mn = Number.isFinite(layer?.act_min) ? Math.abs(layer.act_min) : 0;
-  const mx = Number.isFinite(layer?.act_max) ? Math.abs(layer.act_max) : 0;
-  return Math.max(mn, mx, 0.05);
+  const ma = Number.isFinite(layer?.act_max) ? Math.abs(layer.act_max) : 0;
+  return Math.max(mn, ma, 0.05);
 }
 
 function divFill(val, maxAbs) {
@@ -514,7 +541,7 @@ export function render({
   // 2. Render each visible layer directly on warm drafting paper (NO box around layer!)
   for (const item of scene.items) {
     if (item.x + item.w < viewMinX || item.x > viewMaxX) continue;
-    const scaleMax = colorMode === "global" ? globalMax : layerMaxAbs(item.layer);
+    const scaleMax = colorMode === "global" ? globalMax : layerMaxAbs(item.layer, item);
     drawLayerHeader(ctx, item, example, probeResult);
 
     // Real weight lines behind neurons — batched by sign for silky 60fps even at Full scale
@@ -591,8 +618,9 @@ export function render({
       const outC = outMap ? clamp(Math.round((scan.intC / Math.max(1, maxStepsC - 1)) * Math.max(0, outMap.cols - 1)), 0, Math.max(0, outMap.cols - 1)) : 0;
 
       // 1. Draw 3D input volume with the SOLID 3D KERNEL BODY intersecting ALL panes simultaneously
+      const inMaxAbs = colorMode === "global" ? globalMax : Math.max(0.05, slabMaxAbs(item.slabIn.slices));
       const kMaxAbs = Math.max(0.05, slabMaxAbs(item.slabK.slices));
-      drawIsoSlab(ctx, item.slabIn, scaleMax, zoom, {
+      drawIsoSlab(ctx, item.slabIn, inMaxAbs, zoom, {
         r: ar,
         c: ac,
         h: kRows,

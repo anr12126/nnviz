@@ -662,8 +662,10 @@ for (const btn of els.fidelityBtns) {
 els.btnColorScale.addEventListener("click", () => {
   state.colorMode = state.colorMode === "global" ? "layer" : "global";
   renderer.setColorMode(state.colorMode);
-  els.btnColorScale.textContent = state.colorMode === "global" ? "Global" : "Per-Layer";
-  els.btnColorScale.setAttribute("aria-pressed", String(state.colorMode === "layer"));
+  const isPerLayer = state.colorMode === "layer";
+  els.btnColorScale.textContent = isPerLayer ? "Per-Layer" : "Global";
+  els.btnColorScale.classList.toggle("is-active", isPerLayer);
+  els.btnColorScale.setAttribute("aria-pressed", String(isPerLayer));
 });
 
 els.btnAnimToggle.addEventListener("click", () => {
