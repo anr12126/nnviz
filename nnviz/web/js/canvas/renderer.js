@@ -77,7 +77,7 @@ export class GraphRenderer {
     this.graph = graph;
     this.atlas.clear();
     if (fit && graph?.nodes?.length) {
-      this.fitGraph(true);
+      this.focusStart(true);
       this._hasFittedGraph = true;
     }
   }
@@ -123,6 +123,30 @@ export class GraphRenderer {
     this._emitCamera();
   }
 
+  /**
+   * Frame the opening ~6–7 layers at a large, legible scale (instead of shrinking
+   * a 4,000px-wide network down to an unreadable 18% strip).
+   */
+  focusStart(immediate = false) {
+    const nodes = this.graph?.nodes || [];
+    if (!nodes.length) return;
+    const sorted = [...nodes].sort((a, b) => getNodeBox(a).x - getNodeBox(b).x);
+    const slice = sorted.slice(0, Math.min(sorted.length, 7));
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const n of slice) {
+      const b = getNodeBox(n);
+      minX = Math.min(minX, b.x);
+      minY = Math.min(minY, b.y);
+      maxX = Math.max(maxX, b.x + b.w);
+      maxY = Math.max(maxY, b.y + b.h);
+    }
+    this.camera.fitRect(minX - 40, minY - 60, maxX + 40, maxY + 60, 88, immediate, 1.15);
+    this._emitCamera();
+  }
+
   focusNode(nodeId, maxZoom = 2.4) {
     if (!this.graph || !nodeId) {
       this.fitGraph(false);
@@ -164,7 +188,7 @@ export class GraphRenderer {
 
     this.camera.setViewport(w, h);
     if (!this._hasFittedGraph && this.graph?.nodes?.length && w > 100 && h > 100) {
-      this.fitGraph(true);
+      this.focusStart(true);
       this._hasFittedGraph = true;
     }
   }

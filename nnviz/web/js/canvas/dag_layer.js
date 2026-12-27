@@ -614,41 +614,391 @@ export class DagLayer {
   }
 
   _drawNode(ctx, node, box, nodeState, stepKey, lod, isSelected, isHovered, camera, viewW, viewH, opts) {
-    const accent = getAccentForNode(node);
     const { x, y, w, h } = box;
+    const { maxNeurons = 12, timeSec = 0 } = opts || {};
 
     ctx.save();
-    ctx.fillStyle = COLORS.paperCell;
-    ctx.strokeStyle = isSelected ? COLORS.ochre : isHovered ? COLORS.ink : COLORS.ruleStrong;
-    ctx.lineWidth = isSelected ? 2.0 : isHovered ? 1.5 : 1.0;
 
-    ctx.fillRect(x, y, w, h);
-    ctx.strokeRect(x, y, w, h);
+    // Draw organic, box-free drafting-table neural network geometry directly on the paper!
+    const kind = classifyOpVisual(node);
+    const isInput = String(node.op_kind || "").toLowerCase() === "input" || node.id === "input" || node.name === "input";
+    const cx = x + w * 0.5;
+    const cy = y + h * 0.5;
 
-    ctx.fillStyle = isSelected ? COLORS.ochre : accent;
-    ctx.fillRect(x, y, w, Math.max(2.5, lod === "macro" ? 4 : 2.5));
-
-    if (isSelected) {
-      const tk = 6;
-      ctx.strokeStyle = COLORS.ochre;
-      ctx.lineWidth = 1.5;
+    if (isSelected || isHovered) {
+      // Subtle corner drafting brackets only — no heavy enclosing rectangle
+      const tk = 9;
+      const p = 6;
+      ctx.strokeStyle = isSelected ? COLORS.ochre : COLORS.ink;
+      ctx.lineWidth = isSelected ? 2.0 : 1.3;
       ctx.beginPath();
-      ctx.moveTo(x - 3, y + tk); ctx.lineTo(x - 3, y - 3); ctx.lineTo(x + tk, y - 3);
-      ctx.moveTo(x + w - tk, y - 3); ctx.lineTo(x + w + 3, y - 3); ctx.lineTo(x + w + 3, y + tk);
-      ctx.moveTo(x - 3, y + h - tk); ctx.lineTo(x - 3, y + h + 3); ctx.lineTo(x + tk, y + h + 3);
-      ctx.moveTo(x + w - tk, y + h + 3); ctx.lineTo(x + w + 3, y + h + 3); ctx.lineTo(x + w + 3, y + h - tk);
+      ctx.moveTo(x - p, y - p + tk); ctx.lineTo(x - p, y - p); ctx.lineTo(x - p + tk, y - p);
+      ctx.moveTo(x + w + p - tk, y - p); ctx.lineTo(x + w + p, y - p); ctx.lineTo(x + w + p, y - p + tk);
+      ctx.moveTo(x - p, y + h + p - tk); ctx.lineTo(x - p, y + h + p); ctx.lineTo(x - p + tk, y + h + p);
+      ctx.moveTo(x + w + p - tk, y + h + p); ctx.lineTo(x + w + p, y + h + p); ctx.lineTo(x + w + p, y + h + p - tk);
       ctx.stroke();
     }
 
-    if (lod === "macro") {
-      this._drawNodeMacro(ctx, node, box, nodeState);
-    } else if (lod === "meso") {
-      this._drawNodeMeso(ctx, node, box, nodeState, stepKey);
-    } else {
+    if (lod === "micro") {
+      // Full interactive detail inside spacious virtual frame (still box-free outer look)
       this._drawNodeMicro(ctx, node, box, nodeState, stepKey, camera, viewW, viewH, opts);
+      ctx.restore();
+      return;
+    }
+
+    // 1. Floating layer visual directly on the warm drafting paper
+    if (isInput) {
+      this._drawFloatingInput(ctx, cx, cy, Math.min(w, h) * 0.86, nodeState, stepKey);
+    } else if (kind === "conv") {
+      this._drawFloatingConvStack(ctx, cx, cy, w, h, node, nodeState, stepKey, timeSec);
+    } else if (kind === "pool") {
+      this._drawFloatingPoolGlyph(ctx, cx, cy, w, h, node, timeSec);
+    } else if (kind === "linear" || node.is_head) {
+      this._drawFloatingNeuronColumn(ctx, cx, cy, w, h, node, nodeState, maxNeurons);
+    } else if (kind === "activation") {
+      this._drawFloatingActivationGlyph(ctx, cx, cy, Math.min(w, h), node, nodeState);
+    } else if (kind === "merge") {
+      this._drawFloatingMergeCircle(ctx, cx, cy, Math.min(w, h) * 0.42, node);
+    } else if (kind === "norm") {
+      this._drawFloatingNormGlyph(ctx, cx, cy, Math.min(w, h));
+    } else if (kind === "dropout") {
+      this._drawFloatingDropoutGlyph(ctx, cx, cy, Math.min(w, h));
+    } else {
+      // Clean minimal dot / pill glyph for flatten, standardize, reshape
+      ctx.fillStyle = COLORS.paperCell;
+      ctx.strokeStyle = COLORS.ruleStrong;
+      ctx.lineWidth = 1.25;
+      ctx.beginPath();
+      ctx.arc(cx, cy, Math.min(18, Math.min(w, h) * 0.34), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = COLORS.inkMuted;
+      ctx.font = `600 9px ${FONT_MONO}`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      const glyph = String(node.op_kind || node.name || "op").slice(0, 4).toUpperCase();
+      ctx.fillText(glyph, cx, cy);
+    }
+
+    // 2. Clean floating label above & plain-English caption below (no box!)
+    ctx.fillStyle = COLORS.ink;
+    ctx.font = `700 ${lod === "macro" ? 11 : 10.5}px ${FONT_MONO}`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "bottom";
+    const label = node.name || node.op_kind || node.id;
+    ctx.fillText(label.length > 18 ? `${label.slice(0, 17)}…` : label, cx, y - 5);
+
+    if (lod !== "macro") {
+      const sub = getNodeSubtitle(node);
+      if (sub) {
+        ctx.fillStyle = COLORS.inkMuted;
+        ctx.font = `500 9px ${FONT_SANS}`;
+        ctx.textBaseline = "top";
+        ctx.fillText(sub.length > 26 ? `${sub.slice(0, 25)}…` : sub, cx, y + h + 5);
+      }
+      const outShape = node.output_shapes?.[0] ?? node.output_shape;
+      if (outShape) {
+        ctx.fillStyle = COLORS.inkFaint;
+        ctx.font = `500 8px ${FONT_MONO}`;
+        ctx.textBaseline = "top";
+        ctx.fillText(formatShape(outShape), cx, y + h + 17);
+      }
+    }
+
+    // Dead-ReLU indicator dot
+    const dead = nodeState?.dead_relu_pct;
+    if (Number.isFinite(dead) && dead > 25) {
+      ctx.fillStyle = COLORS.vermilion;
+      ctx.beginPath();
+      ctx.arc(cx + Math.min(26, w * 0.3), y + 4, 4, 0, Math.PI * 2);
+      ctx.fill();
     }
 
     ctx.restore();
+  }
+
+  _drawFloatingInput(ctx, cx, cy, size, nodeState, stepKey) {
+    const s = Math.max(36, Math.min(68, size));
+    const aBlob = findBlob(nodeState, ["act", "feature_maps", "act_sample"]);
+    if (aBlob) {
+      this._drawWeightPreview(ctx, `in:${stepKey}`, aBlob, cx - s * 0.5, cy - s * 0.5, s, s, "sequential");
+    } else {
+      ctx.fillStyle = COLORS.paperCell;
+      ctx.strokeStyle = COLORS.ink;
+      ctx.lineWidth = 1.4;
+      ctx.fillRect(cx - s * 0.5, cy - s * 0.5, s, s);
+      ctx.strokeRect(cx - s * 0.5, cy - s * 0.5, s, s);
+      // Clean pixel grid hint
+      const step = s / 6;
+      ctx.strokeStyle = COLORS.ruleFaint;
+      ctx.lineWidth = 0.7;
+      for (let i = 1; i < 6; i++) {
+        ctx.beginPath();
+        ctx.moveTo(cx - s * 0.5 + i * step, cy - s * 0.5);
+        ctx.lineTo(cx - s * 0.5 + i * step, cy + s * 0.5);
+        ctx.moveTo(cx - s * 0.5, cy - s * 0.5 + i * step);
+        ctx.lineTo(cx + s * 0.5, cy - s * 0.5 + i * step);
+        ctx.stroke();
+      }
+      ctx.fillStyle = COLORS.slate;
+      ctx.font = `700 10px ${FONT_MONO}`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText("IMG", cx, cy);
+    }
+  }
+
+  _drawFloatingConvStack(ctx, cx, cy, w, h, node, nodeState, stepKey, timeSec) {
+    const size = Math.max(34, Math.min(60, Math.min(w * 0.55, h * 0.78)));
+    const layers = 3;
+    const ox = 7;
+    const oy = -6;
+    const wData = findBlob(nodeState, ["weight", "weight_sample", "kernel"]);
+    const aData = findBlob(nodeState, ["act", "feature_maps", "fmaps", "act_sample"]);
+
+    for (let i = layers - 1; i >= 0; i--) {
+      const lx = cx - size * 0.5 + (i - 1) * ox;
+      const ly = cy - size * 0.5 + (i - 1) * oy;
+      ctx.fillStyle = COLORS.paperCell;
+      ctx.fillRect(lx, ly, size, size);
+      if (i === 0 && (aData || wData)) {
+        this._drawWeightPreview(
+          ctx,
+          `${node.id}:fstack:${stepKey}`,
+          aData || wData,
+          lx,
+          ly,
+          size,
+          size,
+          aData ? "sequential" : "diverging"
+        );
+      } else {
+        ctx.fillStyle = i === 1 ? "rgba(47,93,138,0.12)" : "rgba(47,93,138,0.06)";
+        ctx.fillRect(lx, ly, size, size);
+      }
+      ctx.strokeStyle = i === 0 ? COLORS.slate : COLORS.inkMuted;
+      ctx.lineWidth = i === 0 ? 1.5 : 1;
+      ctx.strokeRect(lx, ly, size, size);
+    }
+
+    // Animated tiny sliding kernel window on the front slice
+    const flx = cx - size * 0.5 - ox;
+    const fly = cy - size * 0.5 - oy;
+    const kw = size * 0.34;
+    const pos = Math.floor(timeSec * 2.2) % 9;
+    const kx = flx + (pos % 3) * ((size - kw) / 2);
+    const ky = fly + Math.floor(pos / 3) * ((size - kw) / 2);
+    ctx.strokeStyle = COLORS.vermilion;
+    ctx.lineWidth = 1.6;
+    ctx.strokeRect(kx, ky, kw, kw);
+  }
+
+  _drawFloatingPoolGlyph(ctx, cx, cy, w, h, node, timeSec) {
+    const big = Math.max(26, Math.min(36, h * 0.62));
+    const small = big * 0.52;
+    const gx = cx - big * 0.78;
+    const gy = cy - big * 0.5;
+    const cell = big * 0.5;
+    const active = Math.floor(timeSec * 1.8) % 4;
+    const ar = Math.floor(active / 2);
+    const ac = active % 2;
+
+    for (let r = 0; r < 2; r++) {
+      for (let c = 0; c < 2; c++) {
+        const isWin = r === ar && c === ac;
+        ctx.fillStyle = isWin ? COLORS.ochreSoft : COLORS.paperCell;
+        ctx.fillRect(gx + c * cell, gy + r * cell, cell, cell);
+        ctx.strokeStyle = isWin ? COLORS.ochre : COLORS.inkMuted;
+        ctx.lineWidth = isWin ? 1.6 : 0.9;
+        ctx.strokeRect(gx + c * cell, gy + r * cell, cell, cell);
+      }
+    }
+
+    // Arrow shrinking 2x2 -> 1 cell
+    const ax1 = gx + big + 4;
+    const ax2 = cx + big * 0.48;
+    ctx.strokeStyle = COLORS.inkMuted;
+    ctx.lineWidth = 1.3;
+    ctx.beginPath();
+    ctx.moveTo(ax1, cy);
+    ctx.lineTo(ax2, cy);
+    ctx.lineTo(ax2 - 4, cy - 3);
+    ctx.moveTo(ax2, cy);
+    ctx.lineTo(ax2 - 4, cy + 3);
+    ctx.stroke();
+
+    const sx = ax2 + 4;
+    const sy = cy - small * 0.5;
+    ctx.fillStyle = COLORS.ochreSoft;
+    ctx.fillRect(sx, sy, small, small);
+    ctx.strokeStyle = COLORS.ochre;
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(sx, sy, small, small);
+    void node;
+  }
+
+  _drawFloatingNeuronColumn(ctx, cx, cy, w, h, node, nodeState, maxNeurons) {
+    const outShape = node.output_shapes?.[0] ?? node.output_shape;
+    const total = Array.isArray(outShape) && outShape.length ? Number(outShape[outShape.length - 1]) || 8 : 8;
+    const shown = node.is_head ? Math.min(10, total) : Math.max(4, Math.min(Math.min(9, maxNeurons), total));
+    const colH = Math.max(44, Math.min(96, h * 1.15));
+    const step = shown > 1 ? colH / (shown - 1) : 0;
+    const startY = shown > 1 ? cy - colH * 0.5 : cy;
+    const r = Math.max(4.5, Math.min(8.5, step * 0.36 || 8));
+    const aData = findBlob(nodeState, ["act", "act_sample"])?.data;
+
+    // Draw subtle vertical spine connecting neuron column
+    ctx.strokeStyle = COLORS.rule;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(cx, startY);
+    ctx.lineTo(cx, startY + (shown - 1) * step);
+    ctx.stroke();
+
+    for (let i = 0; i < shown; i++) {
+      const ny = startY + i * step;
+      const val = aData && aData.length ? Number(aData[i % aData.length]) : 0.35;
+      const norm = Math.max(0, Math.min(1, Math.abs(val) / 2.0));
+      ctx.fillStyle = node.is_head
+        ? `rgba(61, 107, 82, ${(0.18 + norm * 0.72).toFixed(2)})`
+        : val >= 0
+          ? `rgba(47, 93, 138, ${(0.15 + norm * 0.75).toFixed(2)})`
+          : `rgba(201, 74, 46, ${(0.15 + norm * 0.75).toFixed(2)})`;
+      ctx.strokeStyle = node.is_head ? COLORS.sage : COLORS.ink;
+      ctx.lineWidth = 1.25;
+      ctx.beginPath();
+      ctx.arc(cx, ny, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      if (node.is_head) {
+        ctx.fillStyle = COLORS.ink;
+        ctx.font = `700 8px ${FONT_MONO}`;
+        ctx.textAlign = "left";
+        ctx.textBaseline = "middle";
+        ctx.fillText(String(i), cx + r + 5, ny);
+      }
+    }
+
+    if (total > shown) {
+      ctx.fillStyle = COLORS.inkFaint;
+      ctx.font = `500 8px ${FONT_MONO}`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "top";
+      ctx.fillText(`+${total - shown}`, cx, startY + colH + r + 3);
+    }
+  }
+
+  _drawFloatingActivationGlyph(ctx, cx, cy, size, node, nodeState) {
+    const r = Math.max(15, Math.min(24, size * 0.4));
+    const kind = `${node.op_kind || ""} ${node.module_type || ""}`.toLowerCase();
+    const dead = nodeState?.dead_relu_pct;
+
+    ctx.strokeStyle = COLORS.ruleStrong;
+    ctx.lineWidth = 1;
+    // Axes
+    ctx.beginPath();
+    ctx.moveTo(cx - r, cy + r * 0.35);
+    ctx.lineTo(cx + r, cy + r * 0.35);
+    ctx.moveTo(cx, cy - r * 0.85);
+    ctx.lineTo(cx, cy + r * 0.85);
+    ctx.stroke();
+
+    // Activation curve
+    ctx.strokeStyle = COLORS.ochre;
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    if (kind.includes("sigmoid") || kind.includes("tanh")) {
+      for (let i = -10; i <= 10; i++) {
+        const t = i / 10;
+        const px = cx + t * r * 0.9;
+        const py = cy + r * 0.35 - (1 / (1 + Math.exp(-t * 4.2)) - 0.15) * r * 1.1;
+        if (i === -10) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+    } else if (kind.includes("gelu")) {
+      for (let i = -10; i <= 10; i++) {
+        const t = i / 10;
+        const x = t * 2.5;
+        const g = 0.5 * x * (1 + Math.tanh(Math.sqrt(2 / Math.PI) * (x + 0.044715 * x * x * x)));
+        const px = cx + t * r * 0.9;
+        const py = cy + r * 0.35 - g * r * 0.45;
+        if (i === -10) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+    } else {
+      // Crisp ReLU kink
+      ctx.moveTo(cx - r * 0.9, cy + r * 0.35);
+      ctx.lineTo(cx, cy + r * 0.35);
+      ctx.lineTo(cx + r * 0.85, cy - r * 0.72);
+    }
+    ctx.stroke();
+
+    if (Number.isFinite(dead) && dead > 0) {
+      ctx.fillStyle = dead > 25 ? COLORS.vermilion : COLORS.sage;
+      ctx.font = `600 8px ${FONT_MONO}`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "top";
+      ctx.fillText(`${dead.toFixed(0)}% off`, cx, cy + r * 0.9);
+    }
+  }
+
+  _drawFloatingMergeCircle(ctx, cx, cy, r, node) {
+    const rad = Math.max(13, Math.min(20, r));
+    const isCat = `${node.op_kind || ""} ${node.module_type || ""}`.toLowerCase().includes("cat");
+    ctx.fillStyle = COLORS.paperCell;
+    ctx.strokeStyle = COLORS.sage;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = COLORS.sage;
+    ctx.font = `700 15px ${FONT_MONO}`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(isCat ? "‖" : "+", cx, cy + 0.5);
+  }
+
+  _drawFloatingNormGlyph(ctx, cx, cy, size) {
+    const r = Math.max(14, Math.min(22, size * 0.36));
+    ctx.strokeStyle = COLORS.inkMuted;
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    for (let i = -10; i <= 10; i++) {
+      const t = i / 10;
+      const px = cx + t * r;
+      const py = cy + r * 0.45 - Math.exp(-t * t * 3.8) * r * 1.1;
+      if (i === -10) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.stroke();
+  }
+
+  _drawFloatingDropoutGlyph(ctx, cx, cy, size) {
+    const r = Math.max(14, Math.min(22, size * 0.38));
+    const pts = [
+      [-1, -1, true], [0, -1, false], [1, -1, true],
+      [-1, 0, true], [0, 0, true], [1, 0, false],
+      [-1, 1, false], [0, 1, true], [1, 1, true],
+    ];
+    for (const [dx, dy, on] of pts) {
+      const px = cx + dx * r * 0.65;
+      const py = cy + dy * r * 0.65;
+      ctx.beginPath();
+      ctx.arc(px, py, 3.2, 0, Math.PI * 2);
+      if (on) {
+        ctx.fillStyle = COLORS.slate;
+        ctx.fill();
+      } else {
+        ctx.strokeStyle = COLORS.inkFaint;
+        ctx.setLineDash([2, 2]);
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+    }
   }
 
   _drawNodeMacro(ctx, node, box, nodeState) {
