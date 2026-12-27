@@ -33,7 +33,7 @@ export class GraphRenderer {
     this.detail = "medium";
     this.colorMode = colorMode;
     this.animPlaying = Boolean(animPlaying);
-    this.animSpeed = Math.max(0.25, Math.min(32, Number(animSpeed) || 4.0));
+    this.animSpeed = Math.max(0.25, Math.min(100, Number(animSpeed) || 4.0));
     this.hoveredHit = null;
     this.lockedHit = null;
 
@@ -105,7 +105,7 @@ export class GraphRenderer {
   setAnimSpeed(speed) {
     const val = Number(speed);
     if (Number.isFinite(val) && val > 0) {
-      this.animSpeed = Math.max(0.25, Math.min(32, val));
+      this.animSpeed = Math.max(0.25, Math.min(100, val));
     }
   }
 

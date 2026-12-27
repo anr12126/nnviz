@@ -563,47 +563,48 @@ export function render({
       const outR = outMap ? clamp(Math.round((scan.intR / Math.max(1, maxStepsR - 1)) * Math.max(0, outMap.rows - 1)), 0, Math.max(0, outMap.rows - 1)) : 0;
       const outC = outMap ? clamp(Math.round((scan.intC / Math.max(1, maxStepsC - 1)) * Math.max(0, outMap.cols - 1)), 0, Math.max(0, outMap.cols - 1)) : 0;
 
-      // 1. Crisp 3D input volume with smoothly gliding ochre receptive-field prism
-      drawIsoSlab(ctx, item.slabIn, scaleMax, zoom, { r: ar, c: ac, h: kRows, w: kCols });
-      drawSlabLabel(ctx, item.slabIn, `Input ${item.slabIn.totalDepth}×${item.slabIn.rows}×${item.slabIn.cols}`);
+      // 1. Draw 3D input volume with the SOLID 3D KERNEL BODY intersecting ALL panes simultaneously
+      const kMaxAbs = Math.max(0.05, slabMaxAbs(item.slabK.slices));
+      drawIsoSlab(ctx, item.slabIn, scaleMax, zoom, {
+        r: ar,
+        c: ac,
+        h: kRows,
+        w: kCols,
+        kernelSlices: item.slabK.slices,
+        kernelMaxAbs: kMaxAbs,
+      });
+      drawSlabLabel(ctx, item.slabIn, `Input ${item.slabIn.totalDepth}×${item.slabIn.rows}×${item.slabIn.cols} ∩ Kernel`);
 
-      // 2. Crisp 3D kernel volume (real learned weights across channels)
-      drawIsoSlab(ctx, item.slabK, Math.max(0.05, slabMaxAbs(item.slabK.slices)), zoom, null, { isKernel: true });
+      // 2. Calm standalone 3D kernel reference stack (exact weights across depth)
+      drawIsoSlab(ctx, item.slabK, kMaxAbs, zoom, null, { isKernel: true });
       drawSlabLabel(ctx, item.slabK, `Kernel ${item.slabK.totalDepth}×${kRows}×${kCols}${item.hiddenDepth ? ` (+${item.hiddenDepth})` : ""}`);
 
-      // 3. Projection rays: Input window -> Kernel front -> exact active Output cell
-      const inWinX = item.slabIn.x + ac * item.slabIn.cell;
-      const inWinY = item.slabIn.y + ar * item.slabIn.cell;
-      const inWinW = kCols * item.slabIn.cell;
-      const inWinH = kRows * item.slabIn.cell;
-      const kFrontX = item.slabK.x;
-      const kFrontY = item.slabK.y;
-      drawProjectionFrustum(
-        ctx,
-        { x: inWinX, y: inWinY, w: inWinW, h: inWinH },
-        { x: kFrontX, y: kFrontY, w: item.slabK.w, h: item.slabK.h },
-        C.ochre,
-        0.42
-      );
-
-      // Clean "×" badge between Input and Kernel
+      // Clean "×" badge between intersecting volume and kernel reference
       const midIKx = (item.slabIn.x + item.slabIn.w + (item.slabIn.slices.length - 1) * item.slabIn.depthStep + item.slabK.x) * 0.5;
       drawOpBadge(ctx, midIKx, item.slabK.y + item.slabK.h * 0.5, "×", C.ochre);
 
       if (outMap) {
         const dstX = outMap.x + outC * outMap.cell;
         const dstY = outMap.y + outR * outMap.cell;
+        const dstCx = dstX + outMap.cell * 0.5;
+        const dstCy = dstY + outMap.cell * 0.5;
         const kOff = (item.slabK.slices.length - 1) * item.slabK.depthStep;
-        drawProjectionFrustum(
-          ctx,
-          { x: item.slabK.x + kOff, y: item.slabK.y - kOff * 0.7, w: item.slabK.w, h: item.slabK.h },
-          { x: dstX, y: dstY, w: outMap.cell, h: outMap.cell },
-          C.sage,
-          0.55
-        );
-        // Subtle "→" badge between Kernel and Output
-        const midKOx = (item.slabK.x + item.slabK.w + kOff + outMap.x) * 0.5;
-        drawOpBadge(ctx, midKOx, outMap.y + outMap.rows * outMap.cell * 0.5, "=", C.sage);
+
+        // Single clean converging vector from the kernel exit face straight into the active output cell
+        ctx.save();
+        ctx.strokeStyle = C.sage;
+        ctx.lineWidth = 1.6;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.moveTo(item.slabK.x + item.slabK.w + kOff + 4, item.slabK.y + item.slabK.h * 0.5 - kOff * 0.35);
+        ctx.lineTo(dstX, dstCy);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = C.sage;
+        ctx.beginPath();
+        ctx.arc(dstCx, dstCy, Math.max(2.2, outMap.cell * 0.24), 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
 
         // Store active output highlight for this frame
         item._animOutHL = { r: outR, c: outC, color: C.sage };
@@ -1012,17 +1013,41 @@ function drawIsoSlab(ctx, slab, maxAbs, zoom, prism, opts = {}) {
       const py = oy + prism.r * slab.cell;
       const pw = prism.w * slab.cell;
       const ph = prism.h * slab.cell;
+      const kSlice = prism.kernelSlices?.[d];
+
+      // Draw the actual 3D kernel weight slice intersecting this input pane!
+      if (is2D(kSlice)) {
+        const kw = kSlice[0].length;
+        const kh = kSlice.length;
+        const kMax = Math.max(0.05, Number(prism.kernelMaxAbs) || 1);
+        ctx.save();
+        for (let kr = 0; kr < kh; kr++) {
+          for (let kc = 0; kc < kw; kc++) {
+            const kv = Number(kSlice[kr][kc]) || 0;
+            const kf = divFill(kv, kMax);
+            ctx.globalAlpha = d === 0 ? 0.62 : 0.42;
+            ctx.fillStyle = kf.bg;
+            ctx.fillRect(px + kc * slab.cell, py + kr * slab.cell, slab.cell, slab.cell);
+          }
+        }
+        ctx.restore();
+      } else {
+        ctx.save();
+        ctx.fillStyle = d === 0 ? "rgba(184, 134, 11, 0.22)" : "rgba(184, 134, 11, 0.10)";
+        ctx.fillRect(px, py, pw, ph);
+        ctx.restore();
+      }
+
+      // Crisp intersection collar outlining the kernel slice embedded inside pane d
       ctx.save();
-      ctx.fillStyle = d === 0 ? "rgba(184, 134, 11, 0.14)" : "rgba(184, 134, 11, 0.06)";
-      ctx.fillRect(px, py, pw, ph);
       ctx.strokeStyle = C.ochre;
-      ctx.lineWidth = d === 0 ? 2.2 : 1.1;
-      ctx.globalAlpha = d === 0 ? 0.98 : 0.62;
+      ctx.lineWidth = d === 0 ? 2.2 : 1.4;
+      ctx.globalAlpha = d === 0 ? 1.0 : 0.78;
       ctx.strokeRect(px, py, pw, ph);
       ctx.restore();
     }
   }
-  // Connect prism corners cleanly in depth to show a solid 3D receptive-field tube
+  // Solid translucent 3D kernel body walls connecting ALL panes from back to front
   if (prism && n > 1) {
     const x0 = slab.x + prism.c * slab.cell;
     const y0 = slab.y + prism.r * slab.cell;
@@ -1031,17 +1056,34 @@ function drawIsoSlab(ctx, slab, maxAbs, zoom, prism, opts = {}) {
     const pw = prism.w * slab.cell;
     const ph = prism.h * slab.cell;
     ctx.save();
+    // Translucent top face of the 3D kernel cube punching through all panes
+    ctx.fillStyle = "rgba(184, 134, 11, 0.22)";
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.lineTo(x1, y1);
+    ctx.lineTo(x1 + pw, y1);
+    ctx.lineTo(x0 + pw, y0);
+    ctx.closePath();
+    ctx.fill();
+    // Translucent right face of the 3D kernel cube
+    ctx.fillStyle = "rgba(184, 134, 11, 0.30)";
+    ctx.beginPath();
+    ctx.moveTo(x0 + pw, y0);
+    ctx.lineTo(x1 + pw, y1);
+    ctx.lineTo(x1 + pw, y1 + ph);
+    ctx.lineTo(x0 + pw, y0 + ph);
+    ctx.closePath();
+    ctx.fill();
+    // Crisp solid ochre outer prism rails connecting every pane corner
     ctx.strokeStyle = C.ochre;
-    ctx.lineWidth = 1.25;
-    ctx.globalAlpha = 0.8;
-    ctx.setLineDash([4, 2]);
+    ctx.lineWidth = 1.6;
+    ctx.globalAlpha = 0.95;
     for (const [dx, dy] of [[0, 0], [pw, 0], [0, ph], [pw, ph]]) {
       ctx.beginPath();
       ctx.moveTo(x0 + dx, y0 + dy);
       ctx.lineTo(x1 + dx, y1 + dy);
       ctx.stroke();
     }
-    ctx.setLineDash([]);
     ctx.restore();
   }
 }
