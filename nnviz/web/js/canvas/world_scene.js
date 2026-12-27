@@ -557,49 +557,113 @@ export function render({
       const outMap = item.maps[0];
       const maxStepsR = Math.max(1, item.slabIn.rows - kRows + 1);
       const maxStepsC = Math.max(1, item.slabIn.cols - kCols + 1);
-      const stepIdx = (animPlaying && !activeCell) ? Math.floor(timeSec * 1.1) % (maxStepsR * maxStepsC) : 0;
-      const ar = activeCell && activeCell.nodeIndex === item.index && activeCell.kind === "mapCell"
-        ? clamp(activeCell.r, 0, maxStepsR - 1)
-        : Math.floor(stepIdx / maxStepsC);
-      const ac = activeCell && activeCell.nodeIndex === item.index && activeCell.kind === "mapCell"
-        ? clamp(activeCell.c, 0, maxStepsC - 1)
-        : stepIdx % maxStepsC;
+      const scan = computeSmoothScan(timeSec, maxStepsR, maxStepsC, animPlaying && !activeCell, activeCell, item.index);
+      const ar = scan.r;
+      const ac = scan.c;
+      const outR = outMap ? clamp(Math.round((scan.intR / Math.max(1, maxStepsR - 1)) * Math.max(0, outMap.rows - 1)), 0, Math.max(0, outMap.rows - 1)) : 0;
+      const outC = outMap ? clamp(Math.round((scan.intC / Math.max(1, maxStepsC - 1)) * Math.max(0, outMap.cols - 1)), 0, Math.max(0, outMap.cols - 1)) : 0;
 
+      // 1. Crisp 3D input volume with smoothly gliding ochre receptive-field prism
       drawIsoSlab(ctx, item.slabIn, scaleMax, zoom, { r: ar, c: ac, h: kRows, w: kCols });
       drawSlabLabel(ctx, item.slabIn, `Input ${item.slabIn.totalDepth}×${item.slabIn.rows}×${item.slabIn.cols}`);
 
-      drawIsoSlab(ctx, item.slabK, Math.max(0.05, slabMaxAbs(item.slabK.slices)), zoom, null);
-      drawSlabLabel(ctx, item.slabK, `Kernel ${item.slabK.totalDepth}×${kRows}×${kCols}${item.hiddenDepth ? ` (+${item.hiddenDepth} hidden)` : ""}`);
+      // 2. Crisp 3D kernel volume (real learned weights across channels)
+      drawIsoSlab(ctx, item.slabK, Math.max(0.05, slabMaxAbs(item.slabK.slices)), zoom, null, { isKernel: true });
+      drawSlabLabel(ctx, item.slabK, `Kernel ${item.slabK.totalDepth}×${kRows}×${kCols}${item.hiddenDepth ? ` (+${item.hiddenDepth})` : ""}`);
+
+      // 3. Projection rays: Input window -> Kernel front -> exact active Output cell
+      const inWinX = item.slabIn.x + ac * item.slabIn.cell;
+      const inWinY = item.slabIn.y + ar * item.slabIn.cell;
+      const inWinW = kCols * item.slabIn.cell;
+      const inWinH = kRows * item.slabIn.cell;
+      const kFrontX = item.slabK.x;
+      const kFrontY = item.slabK.y;
+      drawProjectionFrustum(
+        ctx,
+        { x: inWinX, y: inWinY, w: inWinW, h: inWinH },
+        { x: kFrontX, y: kFrontY, w: item.slabK.w, h: item.slabK.h },
+        C.ochre,
+        0.42
+      );
+
+      // Clean "×" badge between Input and Kernel
+      const midIKx = (item.slabIn.x + item.slabIn.w + (item.slabIn.slices.length - 1) * item.slabIn.depthStep + item.slabK.x) * 0.5;
+      drawOpBadge(ctx, midIKx, item.slabK.y + item.slabK.h * 0.5, "×", C.ochre);
 
       if (outMap) {
-        drawArrow(
+        const dstX = outMap.x + outC * outMap.cell;
+        const dstY = outMap.y + outR * outMap.cell;
+        const kOff = (item.slabK.slices.length - 1) * item.slabK.depthStep;
+        drawProjectionFrustum(
           ctx,
-          item.slabK.x + item.slabK.w + (item.slabK.slices.length - 1) * item.slabK.depthStep + 10,
-          0,
-          outMap.x - 10,
-          outMap.y + Math.min(outMap.rows * outMap.cell * 0.5, 40),
+          { x: item.slabK.x + kOff, y: item.slabK.y - kOff * 0.7, w: item.slabK.w, h: item.slabK.h },
+          { x: dstX, y: dstY, w: outMap.cell, h: outMap.cell },
           C.sage,
-          1.8,
-          8
+          0.55
         );
+        // Subtle "→" badge between Kernel and Output
+        const midKOx = (item.slabK.x + item.slabK.w + kOff + outMap.x) * 0.5;
+        drawOpBadge(ctx, midKOx, outMap.y + outMap.rows * outMap.cell * 0.5, "=", C.sage);
+
+        // Store active output highlight for this frame
+        item._animOutHL = { r: outR, c: outC, color: C.sage };
+
+        // Live crisp dot-product equation readout underneath kernel
+        const outVal = Number(outMap.grid?.[outR]?.[outC] ?? 0);
+        const biasVal = Array.isArray(item.layer?.bias_slice) ? Number(item.layer.bias_slice[0] ?? 0) : 0;
+        drawLiveConvEquation(ctx, item, outVal, biasVal);
       }
     }
 
-    // 2D Kernel tiles (for C_in === 1 conv)
-    for (const k of item.kernels) {
-      drawMatrix2D(ctx, k.grid, k.x, k.y, k.cell, slabMaxAbs([k.grid]), zoom, null, C.ruleStrong);
+    // 2D Kernel tiles (for C_in === 1 conv) with live gliding projection to Output map
+    if (item.kernels.length > 0) {
+      const k0 = item.kernels[0];
+      const outMap = item.maps[0];
+      for (let ki = 0; ki < item.kernels.length; ki++) {
+        const k = item.kernels[ki];
+        const isPrimary = ki === 0;
+        ctx.save();
+        if (isPrimary) {
+          ctx.fillStyle = C.paperCell;
+          ctx.strokeStyle = C.ochre;
+          ctx.lineWidth = 1.6;
+          ctx.fillRect(k.x - 2, k.y - 2, k.cols * k.cell + 4, k.rows * k.cell + 4);
+          ctx.strokeRect(k.x - 2, k.y - 2, k.cols * k.cell + 4, k.rows * k.cell + 4);
+        }
+        ctx.restore();
+        drawMatrix2D(ctx, k.grid, k.x, k.y, k.cell, slabMaxAbs([k.grid]), zoom, null, isPrimary ? C.ink : C.ruleStrong);
+      }
+      if (outMap) {
+        const maxStepsR = Math.max(1, outMap.rows);
+        const maxStepsC = Math.max(1, outMap.cols);
+        const scan = computeSmoothScan(timeSec, maxStepsR, maxStepsC, animPlaying && !activeCell, activeCell, item.index);
+        const dstX = outMap.x + scan.c * outMap.cell;
+        const dstY = outMap.y + scan.r * outMap.cell;
+        drawProjectionFrustum(
+          ctx,
+          { x: k0.x, y: k0.y, w: k0.cols * k0.cell, h: k0.rows * k0.cell },
+          { x: dstX, y: dstY, w: outMap.cell, h: outMap.cell },
+          C.sage,
+          0.52
+        );
+        const midX = (k0.x + k0.cols * k0.cell + outMap.x) * 0.5;
+        drawOpBadge(ctx, midX, outMap.y + outMap.rows * outMap.cell * 0.5, "=", C.sage);
+        item._animOutHL = { r: scan.intR, c: scan.intC, color: C.sage };
+        const outVal = Number(outMap.grid?.[scan.intR]?.[scan.intC] ?? 0);
+        const biasVal = Array.isArray(item.layer?.bias_slice) ? Number(item.layer.bias_slice[0] ?? 0) : 0;
+        drawLiveConvEquation(ctx, item, outVal, biasVal);
+      }
     }
 
     // Output feature maps
     for (let mi = 0; mi < item.maps.length; mi++) {
       const m = item.maps[mi];
       let hl = null;
-      if (item.op === "conv" && animPlaying && !activeCell && mi === 0) {
-        const s = Math.floor(timeSec * 1.1) % Math.max(1, m.rows * m.cols);
-        hl = { r: Math.floor(s / m.cols), c: s % m.cols, color: C.sage };
+      if (item.op === "conv" && mi === 0 && item._animOutHL && !activeCell) {
+        hl = item._animOutHL;
       } else if (item.op === "pool" && animPlaying && !activeCell && mi === 0) {
-        const s = Math.floor(timeSec * 0.9) % Math.max(1, m.rows * m.cols);
-        hl = { r: Math.floor(s / m.cols), c: s % m.cols, color: C.ochre };
+        const scan = computeSmoothScan(timeSec, Math.max(1, m.rows), Math.max(1, m.cols), true, null, item.index);
+        hl = { r: scan.intR, c: scan.intC, color: C.ochre };
       } else if (activeCell && activeCell.nodeIndex === item.index && activeCell.kind === "mapCell" && activeCell.ch === m.ch) {
         hl = { r: activeCell.r, c: activeCell.c, color: C.sage };
       }
@@ -789,23 +853,176 @@ function drawSlabLabel(ctx, slab, text) {
   ctx.restore();
 }
 
-function drawIsoSlab(ctx, slab, maxAbs, zoom, prism) {
+function computeSmoothScan(timeSec, rows, cols, animate, activeCell, nodeIndex) {
+  const total = Math.max(1, rows * cols);
+  if (activeCell && activeCell.nodeIndex === nodeIndex && activeCell.kind === "mapCell") {
+    const r = clamp(activeCell.r, 0, Math.max(0, rows - 1));
+    const c = clamp(activeCell.c, 0, Math.max(0, cols - 1));
+    return { r, c, intR: r, intC: c };
+  }
+  if (!animate || total === 1) {
+    return { r: 0, c: 0, intR: 0, intC: 0 };
+  }
+  // Smooth hold-then-glide easing (0..0.60 holds on cell to read numbers, 0.60..1.0 glides cleanly)
+  const speed = 0.95;
+  const raw = (timeSec * speed) % total;
+  const idx = Math.floor(raw);
+  const nextIdx = (idx + 1) % total;
+  const frac = raw - idx;
+  const move = frac < 0.6 ? 0 : (frac - 0.6) / 0.4;
+  const ease = move < 0.5 ? 2 * move * move : 1 - Math.pow(-2 * move + 2, 2) / 2;
+  const r0 = Math.floor(idx / cols);
+  const c0 = idx % cols;
+  const r1 = Math.floor(nextIdx / cols);
+  const c1 = nextIdx % cols;
+  return {
+    r: r0 + (r1 - r0) * ease,
+    c: c0 + (c1 - c0) * ease,
+    intR: ease > 0.5 ? r1 : r0,
+    intC: ease > 0.5 ? c1 : c0,
+  };
+}
+
+function drawProjectionFrustum(ctx, srcRect, dstRect, color, alpha = 0.45) {
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.globalAlpha = alpha;
+  ctx.lineWidth = 1.1;
+  ctx.setLineDash([4, 3]);
+  const sPts = [
+    [srcRect.x + srcRect.w, srcRect.y],
+    [srcRect.x + srcRect.w, srcRect.y + srcRect.h],
+    [srcRect.x, srcRect.y],
+    [srcRect.x, srcRect.y + srcRect.h],
+  ];
+  const dPts = [
+    [dstRect.x, dstRect.y],
+    [dstRect.x, dstRect.y + dstRect.h],
+    [dstRect.x, dstRect.y],
+    [dstRect.x, dstRect.y + dstRect.h],
+  ];
+  for (let i = 0; i < 4; i++) {
+    ctx.beginPath();
+    ctx.moveTo(sPts[i][0], sPts[i][1]);
+    ctx.lineTo(dPts[i][0], dPts[i][1]);
+    ctx.stroke();
+  }
+  ctx.setLineDash([]);
+  // Subtle translucent sweep polygon bridging front face -> destination cell
+  ctx.fillStyle = color;
+  ctx.globalAlpha = alpha * 0.14;
+  ctx.beginPath();
+  ctx.moveTo(srcRect.x + srcRect.w, srcRect.y);
+  ctx.lineTo(dstRect.x, dstRect.y);
+  ctx.lineTo(dstRect.x, dstRect.y + dstRect.h);
+  ctx.lineTo(srcRect.x + srcRect.w, srcRect.y + srcRect.h);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawOpBadge(ctx, cx, cy, symbol, color) {
+  ctx.save();
+  ctx.fillStyle = C.paperCell;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1.3;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 9.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = color;
+  ctx.font = `700 12px ${FONT_MONO}`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(symbol, cx, cy + 0.5);
+  ctx.restore();
+}
+
+function drawLiveConvEquation(ctx, item, outVal, biasVal) {
+  const cx = item.x + item.w * 0.5;
+  const y = item.botY + 30;
+  ctx.save();
+  ctx.font = `600 9.5px ${FONT_MONO}`;
+  ctx.textBaseline = "middle";
+  const parts = [
+    { text: "Σ(", color: C.inkMuted },
+    { text: "patch", color: C.ink },
+    { text: " × ", color: C.inkMuted },
+    { text: "kernel", color: C.slate },
+    { text: ") + ", color: C.inkMuted },
+    { text: fmtSignedInline(biasVal, 2), color: C.ochre },
+    { text: " = ", color: C.inkMuted },
+    { text: fmtNum(outVal, 2), color: C.sage },
+  ];
+  let totalW = 0;
+  for (const p of parts) totalW += ctx.measureText(p.text).width;
+  const padX = 8;
+  ctx.fillStyle = C.paperCell;
+  ctx.strokeStyle = C.rule;
+  ctx.lineWidth = 0.9;
+  ctx.fillRect(cx - totalW * 0.5 - padX, y - 9, totalW + padX * 2, 18);
+  ctx.strokeRect(cx - totalW * 0.5 - padX, y - 9, totalW + padX * 2, 18);
+  let tx = cx - totalW * 0.5;
+  ctx.textAlign = "left";
+  for (const p of parts) {
+    ctx.fillStyle = p.color;
+    ctx.fillText(p.text, tx, y + 0.5);
+    tx += ctx.measureText(p.text).width;
+  }
+  ctx.restore();
+}
+
+function drawIsoSlab(ctx, slab, maxAbs, zoom, prism, opts = {}) {
   const n = slab.slices.length;
+  const edgeThick = 3.5;
   for (let d = n - 1; d >= 0; d--) {
     const ox = slab.x + d * slab.depthStep;
     const oy = slab.y - d * slab.depthStep * 0.7;
-    const hl = prism ? null : null;
-    drawMatrix2D(ctx, slab.slices[d], ox, oy, slab.cell, maxAbs, zoom, hl, C.ruleStrong);
+
+    // Subtle physical paper-card side & top bevel for true 3D volume craft
+    ctx.save();
+    ctx.fillStyle = opts.isKernel ? "#DFD9CA" : "#E5E0D5";
+    ctx.strokeStyle = C.ruleStrong;
+    ctx.lineWidth = 0.8;
+    // Right extrusion
+    ctx.beginPath();
+    ctx.moveTo(ox + slab.w, oy);
+    ctx.lineTo(ox + slab.w + edgeThick, oy - edgeThick * 0.7);
+    ctx.lineTo(ox + slab.w + edgeThick, oy + slab.h - edgeThick * 0.7);
+    ctx.lineTo(ox + slab.w, oy + slab.h);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    // Top extrusion
+    ctx.fillStyle = opts.isKernel ? "#EAE5D8" : "#ECE8DF";
+    ctx.beginPath();
+    ctx.moveTo(ox, oy);
+    ctx.lineTo(ox + edgeThick, oy - edgeThick * 0.7);
+    ctx.lineTo(ox + slab.w + edgeThick, oy - edgeThick * 0.7);
+    ctx.lineTo(ox + slab.w, oy);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+
+    drawMatrix2D(ctx, slab.slices[d], ox, oy, slab.cell, maxAbs, zoom, null, opts.isKernel ? C.ink : C.ruleStrong);
+
     if (prism) {
+      const px = ox + prism.c * slab.cell;
+      const py = oy + prism.r * slab.cell;
+      const pw = prism.w * slab.cell;
+      const ph = prism.h * slab.cell;
       ctx.save();
+      ctx.fillStyle = d === 0 ? "rgba(184, 134, 11, 0.14)" : "rgba(184, 134, 11, 0.06)";
+      ctx.fillRect(px, py, pw, ph);
       ctx.strokeStyle = C.ochre;
-      ctx.lineWidth = d === 0 ? 2 : 1.1;
-      ctx.globalAlpha = d === 0 ? 0.95 : 0.55;
-      ctx.strokeRect(ox + prism.c * slab.cell, oy + prism.r * slab.cell, prism.w * slab.cell, prism.h * slab.cell);
+      ctx.lineWidth = d === 0 ? 2.2 : 1.1;
+      ctx.globalAlpha = d === 0 ? 0.98 : 0.62;
+      ctx.strokeRect(px, py, pw, ph);
       ctx.restore();
     }
   }
-  // Connect prism corners in depth to suggest solid 3D receptive-field tube
+  // Connect prism corners cleanly in depth to show a solid 3D receptive-field tube
   if (prism && n > 1) {
     const x0 = slab.x + prism.c * slab.cell;
     const y0 = slab.y + prism.r * slab.cell;
@@ -815,8 +1032,9 @@ function drawIsoSlab(ctx, slab, maxAbs, zoom, prism) {
     const ph = prism.h * slab.cell;
     ctx.save();
     ctx.strokeStyle = C.ochre;
-    ctx.lineWidth = 1.1;
-    ctx.setLineDash([3, 2]);
+    ctx.lineWidth = 1.25;
+    ctx.globalAlpha = 0.8;
+    ctx.setLineDash([4, 2]);
     for (const [dx, dy] of [[0, 0], [pw, 0], [0, ph], [pw, ph]]) {
       ctx.beginPath();
       ctx.moveTo(x0 + dx, y0 + dy);
