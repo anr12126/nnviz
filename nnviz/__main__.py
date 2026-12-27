@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import shutil
 import socket
 import subprocess
@@ -89,7 +90,79 @@ def _schedule_app_window(host: str, port: int) -> None:
     thread.start()
 
 
+def _snapshot_py_mtimes(root: Path) -> dict[Path, int]:
+    mtimes: dict[Path, int] = {}
+    if not root.is_dir():
+        return mtimes
+    for p in root.rglob("*.py"):
+        try:
+            mtimes[p] = p.stat().st_mtime_ns
+        except OSError:
+            continue
+    return mtimes
+
+
+def _run_with_reload(args: argparse.Namespace) -> int:
+    """Supervise child server and restart automatically whenever any .py file changes."""
+    pkg_root = Path(__file__).resolve().parent
+    child_cmd = [sys.executable, "-m", "nnviz", "serve"]
+    if args.path_or_dir is not None:
+        child_cmd.append(str(args.path_or_dir))
+    child_cmd.extend(["--host", str(args.host), "--port", str(args.port), "--no-browser"])
+
+    env = dict(os.environ)
+    env["NNVIZ_RELOAD_CHILD"] = "1"
+
+    print("nnviz --reload active (auto-restarts on .py edits, live-refreshes browser on HTML/CSS/JS edits).")
+    if not args.no_browser:
+        if getattr(args, "app", False):
+            _schedule_app_window(args.host, args.port)
+        else:
+            def _open_tab() -> None:
+                connect_host = "127.0.0.1" if args.host in ("0.0.0.0", "::", "") else args.host
+                deadline = time.monotonic() + 5.0
+                while time.monotonic() < deadline:
+                    try:
+                        with socket.create_connection((connect_host, args.port), timeout=0.25):
+                            break
+                    except OSError:
+                        time.sleep(0.05)
+                try:
+                    webbrowser.open(f"http://{connect_host}:{args.port}/")
+                except Exception:
+                    pass
+            threading.Thread(target=_open_tab, daemon=True).start()
+
+    prev = _snapshot_py_mtimes(pkg_root)
+    proc = subprocess.Popen(child_cmd, env=env)
+    try:
+        while True:
+            time.sleep(0.5)
+            curr = _snapshot_py_mtimes(pkg_root)
+            if curr != prev:
+                prev = curr
+                print("\nDetected Python change — restarting nnviz server...")
+                proc.terminate()
+                try:
+                    proc.wait(timeout=3.0)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                proc = subprocess.Popen(child_cmd, env=env)
+            elif proc.poll() is not None:
+                return int(proc.returncode or 0)
+    except KeyboardInterrupt:
+        proc.terminate()
+        try:
+            proc.wait(timeout=3.0)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        print("\nStopped.")
+        return 0
+
+
 def _cmd_serve(args: argparse.Namespace) -> int:
+    if bool(getattr(args, "reload", False)) and os.environ.get("NNVIZ_RELOAD_CHILD") != "1":
+        return _run_with_reload(args)
     target = args.path_or_dir
     if target is None:
         default_runs = Path.cwd() / "runs"
@@ -104,6 +177,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         host=args.host,
         port=args.port,
         open_browser=open_browser,
+        reload=(os.environ.get("NNVIZ_RELOAD_CHILD") == "1"),
     )
     return 0
 
@@ -206,6 +280,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--app",
         action="store_true",
         help="Open in a standalone frameless browser app window (Chrome/Chromium/Edge), falling back to default browser.",
+    )
+    p_serve.add_argument(
+        "--reload",
+        action="store_true",
+        help="Auto-reload open browser on HTML/CSS/JS edits and restart server on Python edits.",
     )
     p_serve.set_defaults(func=_cmd_serve)
 

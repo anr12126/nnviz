@@ -219,6 +219,10 @@ export function decodeWsFrame(arrayBuffer) {
     };
   }
 
+  if (tag === "RLOD") {
+    return { type: "RLOD" };
+  }
+
   return { type: "UNKNOWN", tag };
 }
 

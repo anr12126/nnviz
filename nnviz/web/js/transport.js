@@ -134,9 +134,22 @@ export class NnvizTransport {
       this._ws = ws;
       this.onWsStatus("connecting");
 
-      ws.addEventListener("open", () => {
-        this._reconnectDelayMs = 800;
+      ws.addEventListener("open", async () => {
+        this._reconnectDelayMs = 450;
         this.onWsStatus("connected");
+        // Detect server restart (e.g. Python file changed under --reload) and auto-refresh
+        try {
+          const health = await this.getHealth();
+          if (health?.boot_id) {
+            if (this._bootId && this._bootId !== health.boot_id) {
+              window.location.reload();
+              return;
+            }
+            this._bootId = health.boot_id;
+          }
+        } catch {
+          // Ignore transient health check failure
+        }
       });
 
       ws.addEventListener("message", (evt) => {
@@ -147,6 +160,8 @@ export class NnvizTransport {
             this.onWsMeta(decoded.meta);
           } else if (decoded.type === "LIVE") {
             this.onWsStep(decoded.stepData);
+          } else if (decoded.type === "RLOD") {
+            window.location.reload();
           }
         } catch (err) {
           console.warn("[nnviz] Failed to decode WS frame:", err);
