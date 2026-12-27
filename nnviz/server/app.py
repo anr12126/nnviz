@@ -242,6 +242,58 @@ class NNVizApp:
         except (KeyError, IndexError, ValueError):
             return None
 
+    def _find_builtin_builder(self, run_id: str, meta: dict[str, Any]) -> Optional[Callable[[], Any]]:
+        """Lazily resolve built-in example model builders so bundled demo runs probe out-of-the-box."""
+        key_text = f"{run_id} {meta.get('run_name', '')} {meta.get('model_name', '')}".lower()
+        repo_root = Path(__file__).resolve().parent.parent.parent
+        hw12_dir = repo_root / "examples" / "hw12_mnist"
+
+        def _ensure_sys_path(p: Path) -> None:
+            import sys
+            s = str(p)
+            if p.is_dir() and s not in sys.path:
+                sys.path.insert(0, s)
+
+        if "hw12_mlp" in key_text or ("mlp" in key_text and "sequential" in key_text):
+            if (hw12_dir / "hw12.py").is_file():
+                def _build_mlp():
+                    _ensure_sys_path(hw12_dir)
+                    from hw12 import build_mlp  # type: ignore
+                    return build_mlp()
+                return _build_mlp
+
+        if "hw12_cnn" in key_text or ("cnn" in key_text and "sequential" in key_text):
+            if (hw12_dir / "hw12.py").is_file():
+                def _build_cnn():
+                    _ensure_sys_path(hw12_dir)
+                    from hw12 import build_cnn  # type: ignore
+                    return build_cnn()
+                return _build_cnn
+
+        if "resnet_mini" in key_text or "resnetmini" in key_text:
+            ex_dir = repo_root / "examples" / "resnet_mini"
+            if (ex_dir / "train_resnet_mini.py").is_file():
+                def _build_resnet():
+                    _ensure_sys_path(repo_root)
+                    _ensure_sys_path(hw12_dir)
+                    _ensure_sys_path(ex_dir)
+                    from train_resnet_mini import ResNetMini  # type: ignore
+                    return ResNetMini()
+                return _build_resnet
+
+        if "multi_branch" in key_text or "multibranchnet" in key_text:
+            ex_dir = repo_root / "examples" / "multi_branch"
+            if (ex_dir / "train_multi_branch.py").is_file():
+                def _build_mb():
+                    _ensure_sys_path(repo_root)
+                    _ensure_sys_path(hw12_dir)
+                    _ensure_sys_path(ex_dir)
+                    from train_multi_branch import MultiBranchNet  # type: ignore
+                    return MultiBranchNet()
+                return _build_mb
+
+        return None
+
     def _find_model_builder(self, run_id: str, meta: dict[str, Any]) -> Optional[Callable[[], Any]]:
         candidates = [
             run_id,
@@ -251,7 +303,7 @@ class NNVizApp:
         for key in candidates:
             if key and key in self.model_registry:
                 return self.model_registry[key]
-        return None
+        return self._find_builtin_builder(run_id, meta)
 
     def run_probe(self, run_id: str, step: int, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         reader = self.get_reader(run_id)

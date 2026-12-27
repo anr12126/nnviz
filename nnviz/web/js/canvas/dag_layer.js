@@ -116,6 +116,23 @@ function getEdgePoints(edge, nodeMap) {
   ];
 }
 
+function getVirtualVisualTransform(inner, visualKind) {
+  // Spacious logical drafting frame so grids, neurons, arrows, and labels never clip or overlap.
+  const dims =
+    visualKind === "linear"
+      ? { w: 300, h: 170 }
+      : visualKind === "conv" || visualKind === "pool"
+        ? { w: 320, h: 180 }
+        : { w: 280, h: 165 };
+  const pad = 2;
+  const availW = Math.max(16, inner.w - pad * 2);
+  const availH = Math.max(16, inner.h - pad * 2);
+  const scale = Math.min(availW / dims.w, availH / dims.h);
+  const tx = inner.x + (inner.w - dims.w * scale) * 0.5;
+  const ty = inner.y + (inner.h - dims.h * scale) * 0.5;
+  return { scale, tx, ty, box: { x: 0, y: 0, w: dims.w, h: dims.h } };
+}
+
 function getAccentForNode(node) {
   if (node.is_head) return COLORS.sage;
   if (node.is_conv) return COLORS.slate;
@@ -208,14 +225,17 @@ export class DagLayer {
       const inner = getMicroInnerBox(box);
       if (wx < inner.x || wx > inner.x + inner.w || wy < inner.y || wy > inner.y + inner.h) continue;
 
+      const vt = getVirtualVisualTransform(inner, "linear");
+      const lx = (wx - vt.tx) / vt.scale;
+      const ly = (wy - vt.ty) / vt.scale;
       const nodeState = nodesState[node.id] || null;
-      const layout = buildNeuronLayout(node, nodeState, inner, maxNeurons);
+      const layout = buildNeuronLayout(node, nodeState, vt.box, maxNeurons);
       if (!layout) continue;
 
-      const hitPad = Math.max(2, 4 / zoom);
+      const hitPad = Math.max(2, 5 / (zoom * vt.scale));
       // 1. Check neuron circles first (outputs then inputs)
       for (const n of layout.outputs || []) {
-        if (Math.hypot(wx - n.x, wy - n.y) <= (n.r || 5) + hitPad) {
+        if (Math.hypot(lx - n.x, ly - n.y) <= (n.r || 5) + hitPad) {
           return {
             type: "neuron",
             id: `${node.id}:out:${n.index}`,
@@ -231,7 +251,7 @@ export class DagLayer {
         }
       }
       for (const n of layout.inputs || []) {
-        if (Math.hypot(wx - n.x, wy - n.y) <= (n.r || 5) + hitPad) {
+        if (Math.hypot(lx - n.x, ly - n.y) <= (n.r || 5) + hitPad) {
           return {
             type: "neuron",
             id: `${node.id}:in:${n.index}`,
@@ -248,11 +268,11 @@ export class DagLayer {
       }
 
       // 2. Check weight connection lines
-      const edgeTol = Math.max(2.5, 5 / zoom);
+      const edgeTol = Math.max(2.5, 5 / (zoom * vt.scale));
       let bestEdge = null;
       let bestDist = edgeTol;
       for (const e of layout.edges || []) {
-        const d = pointToSegmentDist(wx, wy, e.x1, e.y1, e.x2, e.y2);
+        const d = pointToSegmentDist(lx, ly, e.x1, e.y1, e.x2, e.y2);
         if (d <= bestDist) {
           bestDist = d;
           bestEdge = e;
@@ -818,20 +838,30 @@ export class DagLayer {
     ctx.rect(inner.x + 1, inner.y + 1, Math.max(1, inner.w - 2), Math.max(1, inner.h - 2));
     ctx.clip();
 
-    if (visualKind === "linear") {
-      drawNeuronWeb(ctx, node, nodeState, inner, visualOpts);
-    } else if (visualKind === "conv") {
-      drawConvAnimation(ctx, node, nodeState, inner, visualOpts);
-    } else if (visualKind === "pool") {
-      drawPoolAnimation(ctx, node, nodeState, inner, visualOpts);
-    } else if (visualKind === "activation") {
-      drawActivationAnimation(ctx, node, nodeState, inner, visualOpts);
-    } else if (visualKind === "norm") {
-      drawNormAnimation(ctx, node, nodeState, inner, visualOpts);
-    } else if (visualKind === "dropout") {
-      drawDropoutAnimation(ctx, node, nodeState, inner, visualOpts);
-    } else if (visualKind === "merge") {
-      drawMergeAnimation(ctx, node, nodeState, inner, visualOpts);
+    if (visualKind === "linear" || visualKind === "conv" || visualKind === "pool" || visualKind === "activation" || visualKind === "norm" || visualKind === "dropout" || visualKind === "merge") {
+      // Render inside a spacious virtual drafting frame uniformly scaled into `inner`
+      // so grids, neurons, arrows, and text never collide or clip inside compact node boxes.
+      const vt = getVirtualVisualTransform(inner, visualKind);
+      ctx.save();
+      ctx.translate(vt.tx, vt.ty);
+      ctx.scale(vt.scale, vt.scale);
+
+      if (visualKind === "linear") {
+        drawNeuronWeb(ctx, node, nodeState, vt.box, visualOpts);
+      } else if (visualKind === "conv") {
+        drawConvAnimation(ctx, node, nodeState, vt.box, visualOpts);
+      } else if (visualKind === "pool") {
+        drawPoolAnimation(ctx, node, nodeState, vt.box, visualOpts);
+      } else if (visualKind === "activation") {
+        drawActivationAnimation(ctx, node, nodeState, vt.box, visualOpts);
+      } else if (visualKind === "norm") {
+        drawNormAnimation(ctx, node, nodeState, vt.box, visualOpts);
+      } else if (visualKind === "dropout") {
+        drawDropoutAnimation(ctx, node, nodeState, vt.box, visualOpts);
+      } else if (visualKind === "merge") {
+        drawMergeAnimation(ctx, node, nodeState, vt.box, visualOpts);
+      }
+      ctx.restore();
     } else {
       // Fallback: WebGL2 or Canvas2D weight/activation heatmap or histogram
       const wBlob = findBlob(nodeState, ["weight", "weight_sample", "w", "weights", "w_sample", "kernel"]);

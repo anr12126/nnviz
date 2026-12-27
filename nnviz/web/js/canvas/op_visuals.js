@@ -88,8 +88,16 @@ function getBox(box) {
 }
 
 function inferDims(node, weightBlob) {
-  const inShape = Array.isArray(node?.in_shape) ? node.in_shape : null;
-  const outShape = Array.isArray(node?.out_shape) ? node.out_shape : null;
+  const inShape = Array.isArray(node?.input_shapes?.[0])
+    ? node.input_shapes[0]
+    : Array.isArray(node?.in_shape)
+      ? node.in_shape
+      : null;
+  const outShape = Array.isArray(node?.output_shapes?.[0])
+    ? node.output_shapes[0]
+    : Array.isArray(node?.out_shape)
+      ? node.out_shape
+      : null;
   let totalIn = 0;
   let totalOut = 0;
 
@@ -1509,7 +1517,8 @@ export function drawSpotlightStage(ctx, viewportW, viewportH, stage, node, nodeS
 
 function drawInputPreview(ctx, node, nodeState, box, timeSec) {
   const b = getBox(box);
-  drawHairlineFrame(ctx, b, "RAW INPUT NUMBERS", node?.in_shape ? `[${node.in_shape.join("×")}]` : "pixels");
+  const inShape = node?.input_shapes?.[0] ?? node?.in_shape;
+  drawHairlineFrame(ctx, b, "RAW INPUT NUMBERS", Array.isArray(inShape) ? `[${inShape.join("×")}]` : "pixels");
 
   const grid = [
     [0.0, 0.0, 0.1, 0.8, 0.8, 0.1, 0.0],

@@ -34,7 +34,7 @@ function classifyOpType(node) {
 
 function captionForLayer(node, opType) {
   const name = node?.name || node?.id || "This layer";
-  const outShape = fmtShapeShort(node?.out_shape);
+  const outShape = fmtShapeShort(node?.output_shapes?.[0] ?? node?.out_shape);
   const shapeNote = outShape ? ` → outputs ${outShape}` : "";
 
   switch (opType) {
