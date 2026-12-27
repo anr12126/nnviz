@@ -69,7 +69,6 @@
             <option value="0">Loading layers…</option>
           </select>
           <button id="btn-layer-next" class="icon-btn layer-step-btn" type="button" data-tip="ui_layer_next">›</button>
-          <button id="btn-zoom-fit" class="icon-btn" type="button" data-tip="ui_zoom_fit">Fit</button>
         </div>
       </nav>
 
@@ -89,7 +88,12 @@
           Anim
         </button>
 
-        <span id="zoom-readout" class="zoom-readout" data-tip="ui_hud_lod">100%</span>
+        <div id="zoom-controls" class="zoom-group" aria-label="Zoom controls">
+          <button id="btn-zoom-out" class="icon-btn" type="button" data-tip="ui_zoom_out" aria-label="Zoom out">−</button>
+          <span id="zoom-readout" class="zoom-readout" data-tip="ui_hud_lod">100%</span>
+          <button id="btn-zoom-in" class="icon-btn" type="button" data-tip="ui_zoom_in" aria-label="Zoom in">+</button>
+          <button id="btn-zoom-fit" class="icon-btn" type="button" data-tip="ui_zoom_fit">Fit</button>
+        </div>
 
         <button id="btn-toggle-inspector" class="icon-btn is-active" type="button" data-tip="ui_toggle_inspector" aria-pressed="true">
           Inspector

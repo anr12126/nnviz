@@ -56,6 +56,8 @@ const els = {
   btnLayerPrev: document.getElementById("btn-layer-prev"),
   layerSelect: document.getElementById("layer-select"),
   btnLayerNext: document.getElementById("btn-layer-next"),
+  zoomOut: document.getElementById("btn-zoom-out"),
+  zoomIn: document.getElementById("btn-zoom-in"),
   zoomFit: document.getElementById("btn-zoom-fit"),
   fidelityBtns: Array.from(document.querySelectorAll("#fidelity-controls .seg-btn")),
   btnColorScale: document.getElementById("btn-color-scale"),
@@ -615,7 +617,18 @@ for (const btn of els.tabBtns) {
 els.btnLayerPrev.addEventListener("click", () => stepLayer(-1));
 els.btnLayerNext.addEventListener("click", () => stepLayer(1));
 els.layerSelect.addEventListener("change", (evt) => selectLayerIndex(Number(evt.target.value) || 0, { focus: true }));
-els.zoomFit.addEventListener("click", () => renderer.fitAll(false));
+els.zoomOut?.addEventListener("click", () => {
+  renderer._userMovedCamera = true;
+  renderer.zoomStep(0.75);
+});
+els.zoomIn?.addEventListener("click", () => {
+  renderer._userMovedCamera = true;
+  renderer.zoomStep(1.35);
+});
+els.zoomFit.addEventListener("click", () => {
+  renderer._userMovedCamera = false;
+  renderer.fitAll(false);
+});
 
 for (const btn of els.fidelityBtns) {
   btn.addEventListener("click", () => setDetailLevel(btn.dataset.detail));

@@ -46,6 +46,7 @@ export class GraphRenderer {
     this._timeSec = 0;
     this._active = true;
     this._hasFitted = false;
+    this._userMovedCamera = false;
 
     this._bindEvents();
     this.resize();
@@ -79,8 +80,15 @@ export class GraphRenderer {
     }
 
     if ((fit || (!this._hasFitted && prevCount === 0)) && this.scene) {
+      this._userMovedCamera = false;
       this.fitAll(true);
       this._hasFitted = true;
+      requestAnimationFrame(() => {
+        if (!this._userMovedCamera && this.scene) {
+          this.resize();
+          this.fitAll(true);
+        }
+      });
     }
   }
 
@@ -99,11 +107,15 @@ export class GraphRenderer {
   fitAll(immediate = false) {
     const b = this.scene?.bounds;
     if (!b) return;
+    const rect = this.container.getBoundingClientRect();
+    if (rect.width > 10 && rect.height > 10) {
+      this.camera.setViewport(Math.floor(rect.width), Math.floor(rect.height));
+    }
     const minX = b.minX ?? b.x ?? 0;
     const minY = b.minY ?? b.y ?? 0;
     const maxX = b.maxX ?? (minX + (b.w ?? 100));
     const maxY = b.maxY ?? (minY + (b.h ?? 100));
-    this.camera.fitRect(minX, minY, maxX, maxY, 44, immediate, 2.2);
+    this.camera.fitRect(minX, minY, maxX, maxY, 48, immediate, 2.2);
     this._emitCamera();
   }
 
@@ -140,7 +152,7 @@ export class GraphRenderer {
     this.dagCanvas.style.height = `${h}px`;
 
     this.camera.setViewport(w, h);
-    if (!this._hasFitted && this.scene && w > 80 && h > 80) {
+    if (this.scene && w > 80 && h > 80 && (!this._hasFitted || !this._userMovedCamera)) {
       this.fitAll(true);
       this._hasFitted = true;
     }
@@ -172,26 +184,32 @@ export class GraphRenderer {
 
     this.dagCanvas.addEventListener("pointerdown", (evt) => {
       if (evt.button !== 0) return;
-      this.dagCanvas.setPointerCapture(evt.pointerId);
-      const pos = this._getLocalPos(evt);
+      evt.preventDefault();
       this._isPanning = true;
       this._dragMoved = false;
-      this._lastPointer = pos;
+      this._lastPointer = { x: evt.clientX, y: evt.clientY };
       this.container.classList.add("is-panning");
     });
 
-    this.dagCanvas.addEventListener("pointermove", (evt) => {
-      const pos = this._getLocalPos(evt);
+    this._onWindowPointerMove = (evt) => {
       if (this._isPanning) {
-        const dx = pos.x - this._lastPointer.x;
-        const dy = pos.y - this._lastPointer.y;
-        if (Math.hypot(dx, dy) > 2) this._dragMoved = true;
+        const dx = evt.clientX - this._lastPointer.x;
+        const dy = evt.clientY - this._lastPointer.y;
+        if (Math.hypot(dx, dy) > 1.5) {
+          this._dragMoved = true;
+          this._userMovedCamera = true;
+        }
         this.camera.panBy(dx, dy, true);
-        this._lastPointer = pos;
+        this._lastPointer = { x: evt.clientX, y: evt.clientY };
         this.tooltip.hide();
         return;
       }
+    };
+    window.addEventListener("pointermove", this._onWindowPointerMove);
 
+    this.dagCanvas.addEventListener("pointermove", (evt) => {
+      if (this._isPanning) return;
+      const pos = this._getLocalPos(evt);
       if (!this.scene) {
         this.hoveredHit = null;
         this.tooltip.hide();
@@ -238,16 +256,19 @@ export class GraphRenderer {
       }
     };
 
-    this.dagCanvas.addEventListener("pointerup", endPan);
-    this.dagCanvas.addEventListener("pointercancel", endPan);
+    this._onWindowPointerUp = endPan;
+    window.addEventListener("pointerup", this._onWindowPointerUp);
+    window.addEventListener("pointercancel", this._onWindowPointerUp);
 
     this.dagCanvas.addEventListener("pointerleave", () => {
+      if (this._isPanning) return;
       this.hoveredHit = null;
       this.container.classList.remove("is-hover-node");
       this.tooltip.hide();
     });
 
     this.dagCanvas.addEventListener("dblclick", () => {
+      this._userMovedCamera = false;
       this.fitAll(false);
     });
 
@@ -255,6 +276,7 @@ export class GraphRenderer {
       "wheel",
       (evt) => {
         evt.preventDefault();
+        this._userMovedCamera = true;
         const pos = this._getLocalPos(evt);
         const factor = Math.exp(-evt.deltaY * 0.0014);
         this.camera.zoomAt(pos.x, pos.y, factor, false);
@@ -302,6 +324,11 @@ export class GraphRenderer {
   destroy() {
     if (this._rafId !== null) cancelAnimationFrame(this._rafId);
     window.removeEventListener("resize", this._onResize);
+    if (this._onWindowPointerMove) window.removeEventListener("pointermove", this._onWindowPointerMove);
+    if (this._onWindowPointerUp) {
+      window.removeEventListener("pointerup", this._onWindowPointerUp);
+      window.removeEventListener("pointercancel", this._onWindowPointerUp);
+    }
     if (this._ro) this._ro.disconnect();
   }
 }
