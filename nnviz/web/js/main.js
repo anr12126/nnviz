@@ -33,6 +33,7 @@ const state = {
   colorMode: "global", // global | layer
   animPlaying: true,
   lastProbeResult: null,
+  lastProbeInput: null,
   examples: [],
   exampleIndex: 0,
   exampleDigit: null,
@@ -461,6 +462,7 @@ const optimizerPanel = createOptimizerPanel(document.getElementById("panel-optim
 
 const probePanel = createProbePanel(document.getElementById("panel-probe"), {
   onProbe: async ({ pixels, target_class, normalize }) => {
+    state.lastProbeInput = { pixels, target_class: target_class ?? null, normalize: Boolean(normalize) };
     if (!state.runId) {
       showToast("No active run available to probe.");
       return;
@@ -479,6 +481,22 @@ const probePanel = createProbePanel(document.getElementById("panel-probe"), {
     }
   },
 });
+
+async function reRunActiveProbe() {
+  if (!state.runId || !state.lastProbeInput) return;
+  const { pixels, target_class, normalize } = state.lastProbeInput;
+  try {
+    const result = await transport.probeStep(state.runId, state.currentStepIdx, {
+      pixels,
+      target_class: target_class ?? null,
+      normalize: Boolean(normalize),
+      detail: state.detail,
+    });
+    probePanel.updateResult(result);
+  } catch (err) {
+    probePanel.updateResult({ error: err.message || "Probe unavailable" });
+  }
+}
 
 // ── Transport & Data Loading ──────────────────────────────────────────────────
 
@@ -536,8 +554,12 @@ function applyStepData(stepIdx, stepData) {
   state.currentStepIdx = stepIdx;
   state.stepData = stepData;
   timelinePanel.updateStep(stepIdx, stepData, state.meta);
+  probePanel.setStepInfo(stepIdx, stepData?.epoch ?? 0);
   updateDrawerPanels();
   refreshExamplePrediction();
+  if (state.activeView === "probe" && state.lastProbeInput) {
+    reRunActiveProbe();
+  }
 }
 
 async function loadStep(stepIdx) {

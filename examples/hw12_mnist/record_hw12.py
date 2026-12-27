@@ -12,6 +12,7 @@ from pathlib import Path
 import torch
 from torch import nn
 from torch.utils.data import DataLoader, TensorDataset
+from torchvision.transforms import v2
 
 THIS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = THIS_DIR.parent.parent
@@ -42,13 +43,13 @@ def record_model(
     y_val: torch.Tensor,
     output_path: Path,
     *,
-    epochs: int = 2,
-    batch_size: int = 128,
-    every_n_steps: int = 10,
+    epochs: int = 10,
+    batch_size: int = 64,
+    every_n_steps: int = 75,
     lr: float = 1e-3,
     device: torch.device | None = None,
 ) -> Path:
-    """Train `model` while recording snapshots to `output_path`."""
+    """Train `model` using the exact HW12 pipeline (Adam lr=1e-3, batch=64, RandomAffine) while recording."""
     device = device or torch.device("cpu")
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -56,6 +57,9 @@ def record_model(
     optimizer = torch.optim.Adam(model.parameters(), lr=lr)
     loss_fn = nn.CrossEntropyLoss()
     loader = DataLoader(TensorDataset(X_train, y_train), batch_size=batch_size, shuffle=True)
+    augment = v2.Compose([
+        v2.RandomAffine(degrees=10, translate=(0.05, 0.05), fill=0),
+    ])
     sample_input = X_val[:1].to(device)
 
     config = CaptureConfig(
@@ -81,7 +85,7 @@ def record_model(
             last_loss = 0.0
 
             for images, labels in loader:
-                images = images.to(device)
+                images = augment(images).to(device)
                 labels = labels.to(device)
 
                 logits = model(images)
@@ -123,9 +127,9 @@ def record_model(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Record HW12 MLP and CNN training runs with nnviz.")
     parser.add_argument("--out-dir", type=Path, default=REPO_ROOT / "runs", help="Directory for .nnviz outputs")
-    parser.add_argument("--epochs", type=int, default=2, help="Epochs per model")
-    parser.add_argument("--batch-size", type=int, default=128, help="Mini-batch size")
-    parser.add_argument("--every-n-steps", type=int, default=10, help="Capture interval")
+    parser.add_argument("--epochs", type=int, default=10, help="Epochs per model (matches hw12.py)")
+    parser.add_argument("--batch-size", type=int, default=64, help="Mini-batch size (matches hw12.py)")
+    parser.add_argument("--every-n-steps", type=int, default=75, help="Capture interval")
     parser.add_argument("--device", type=str, default=None, help="cpu or mps (auto-detected if omitted)")
     args = parser.parse_args()
 
