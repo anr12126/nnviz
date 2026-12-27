@@ -52,15 +52,15 @@
             <option value="0">Layer 1 · Loading…</option>
           </select>
           <button id="btn-layer-next" class="icon-btn layer-step-btn" type="button" title="Next layer (→)" data-tip="ui_layer_next">›</button>
-          <button id="btn-layer-open" class="layer-open-btn" type="button" title="Open fullscreen layer view (Enter)" data-tip="ui_layer_open">
-            Open Layer View
+          <button id="btn-layer-open" class="layer-open-btn" type="button" title="Zoom camera to selected layer (Enter)" data-tip="ui_layer_open">
+            Focus Layer
           </button>
         </div>
       </nav>
 
       <div class="header-right">
         <div class="slider-chip" id="neuron-slider-wrap" data-tip="ui_neuron_slider">
-          <label for="neuron-slider" class="slider-label">Neurons</label>
+          <label for="neuron-slider" class="slider-label">Detail</label>
           <input id="neuron-slider" class="neuron-slider" type="range" min="4" max="32" step="2" value="12" />
           <span id="neuron-slider-val" class="slider-val">12</span>
         </div>
@@ -99,11 +99,11 @@
             <div id="onboarding-banner" class="onboarding-banner" role="region" aria-label="Quick start guide">
               <div class="onboarding-items">
                 <span class="onboarding-tag">START HERE</span>
-                <span class="onboarding-step"><strong>1.</strong> Pick a layer (or press →) to go fullscreen with real data</span>
+                <span class="onboarding-step"><strong>1.</strong> Click any layer or press → to zoom in</span>
                 <span class="onboarding-sep">·</span>
                 <span class="onboarding-step"><strong>2.</strong> Shuffle examples on the left</span>
                 <span class="onboarding-sep">·</span>
-                <span class="onboarding-step"><strong>3.</strong> Use Detail Scale to show more or fewer neurons</span>
+                <span class="onboarding-step"><strong>3.</strong> Hover any cell for a color-coded formula</span>
               </div>
               <button id="btn-dismiss-onboarding" class="onboarding-close" type="button" aria-label="Dismiss guide">✕</button>
             </div>

@@ -18,7 +18,7 @@ import zlib
 from pathlib import Path
 from typing import Optional
 
-from nnviz.server.app import NNVizApp
+from nnviz.server.app import NNVizApp, normalize_mnist_28x28
 from nnviz.server.http_server import NNVizServer
 from nnviz.server.ws import OP_BINARY, OP_CLOSE, OP_PING, OP_PONG, compute_accept_key
 
@@ -431,6 +431,34 @@ class TestServerAndWebSocket(unittest.TestCase):
                     await server.stop()
 
             asyncio.run(_run())
+
+    def test_normalize_mnist_28x28_centers_and_scales(self) -> None:
+        import numpy as np
+
+        # Blank canvas stays blank
+        blank = np.zeros((28, 28), dtype=np.float32)
+        out_blank = normalize_mnist_28x28(blank)
+        self.assertEqual(out_blank.shape, (28, 28))
+        self.assertEqual(float(out_blank.max()), 0.0)
+
+        # Off-center small vertical stroke in top-left corner (height 8 px, width 2 px)
+        stroke = np.zeros((28, 28), dtype=np.float32)
+        stroke[2:10, 3:5] = 1.0
+        norm = normalize_mnist_28x28(stroke)
+        self.assertEqual(norm.shape, (28, 28))
+        self.assertGreater(float(norm.max()), 0.5)
+
+        ys, xs = np.where(norm > 0.05)
+        height = int(ys.max() - ys.min() + 1)
+        self.assertGreaterEqual(height, 19)
+        self.assertLessEqual(height, 21)
+
+        total = float(norm.sum())
+        gy, gx = np.mgrid[0:28, 0:28]
+        cy = float((gy * norm).sum() / total)
+        cx = float((gx * norm).sum() / total)
+        self.assertAlmostEqual(cy, 14.0, delta=1.5)
+        self.assertAlmostEqual(cx, 14.0, delta=1.5)
 
 
 if __name__ == "__main__":

@@ -273,6 +273,38 @@ function injectStyles() {
       min-height: 14px;
     }
     .nnviz-probe-status.is-err { color: var(--vermilion, #C94A2E); }
+    .nnviz-probe-norm-preview {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-top: 8px;
+      padding: 6px 8px;
+      border: 1px solid var(--rule, #D4CFC3);
+      background: var(--paper, #F5F2EB);
+    }
+    .nnviz-probe-norm-cvs {
+      width: 56px;
+      height: 56px;
+      flex-shrink: 0;
+      border: 1px solid var(--ink, #1C1B18);
+      background: var(--ink, #1C1B18);
+      image-rendering: pixelated;
+    }
+    .nnviz-probe-norm-meta {
+      min-width: 0;
+    }
+    .nnviz-probe-norm-title {
+      font-family: var(--font-mono, ui-monospace, monospace);
+      font-size: 10px;
+      font-weight: 600;
+      color: var(--ink, #1C1B18);
+      margin-bottom: 2px;
+    }
+    .nnviz-probe-norm-sub {
+      font-size: 10px;
+      color: var(--ink-muted, #5A564D);
+      line-height: 1.3;
+    }
   `;
   document.head.appendChild(style);
 }
@@ -308,6 +340,7 @@ export function createProbePanel(container, callbacks = {}) {
   let brushRadius = 1.6;
   let eraseMode = false;
   let autoProbe = true;
+  let normalizeMnist = true;
   let showOverlay = true;
   let runAvailable = true;
   let stepInfo = { stepIdx: null, epoch: null };
@@ -353,12 +386,22 @@ export function createProbePanel(container, callbacks = {}) {
             <label style="cursor:pointer" data-tip="panel_probe_auto"><input type="checkbox" data-act="auto" checked> Auto-run</label>
           </div>
           <div class="nnviz-probe-row">
+            <label style="cursor:pointer" data-tip="panel_probe_canvas"><input type="checkbox" data-act="normalize" checked> Center &amp; scale (MNIST style)</label>
+          </div>
+          <div class="nnviz-probe-row">
             <label data-tip="panel_probe_target">Focus heatmap on
               <select class="nnviz-probe-select" data-act="target">
                 <option value="">Auto (Predicted)</option>
                 ${Array.from({ length: 10 }, (_, i) => `<option value="${i}">Class ${i}</option>`).join('')}
               </select>
             </label>
+          </div>
+          <div class="nnviz-probe-norm-preview" data-role="norm-wrap" style="display:none">
+            <canvas class="nnviz-probe-norm-cvs" width="28" height="28" data-cvs="norm"></canvas>
+            <div class="nnviz-probe-norm-meta">
+              <div class="nnviz-probe-norm-title">Model Input (28×28)</div>
+              <div class="nnviz-probe-norm-sub" data-role="norm-sub">Centered &amp; scaled digit sent to the network.</div>
+            </div>
           </div>
           <div class="nnviz-probe-status" data-role="status">Draw a digit or click a preset above.</div>
         </div>
@@ -397,6 +440,11 @@ export function createProbePanel(container, callbacks = {}) {
   const fileInput = root.querySelector('[data-act="file"]');
   const brushInput = root.querySelector('[data-act="brush"]');
   const autoChk = root.querySelector('[data-act="auto"]');
+  const normChk = root.querySelector('[data-act="normalize"]');
+  const normWrap = root.querySelector('[data-role="norm-wrap"]');
+  const normCvs = root.querySelector('[data-cvs="norm"]');
+  const normCtx = normCvs.getContext('2d');
+  const normSub = root.querySelector('[data-role="norm-sub"]');
   const overlayChk = root.querySelector('[data-act="overlay"]');
   const targetSel = root.querySelector('[data-act="target"]');
   const statusEl = root.querySelector('[data-role="status"]');
@@ -497,12 +545,41 @@ export function createProbePanel(container, callbacks = {}) {
     return out;
   }
 
+  function renderNormalizedPreview() {
+    const raw = lastResult?.normalized_input;
+    const flat = flatten2D(raw);
+    if (!flat || !flat.data.length) {
+      normWrap.style.display = 'none';
+      return;
+    }
+    normWrap.style.display = 'flex';
+    const w = Math.max(1, flat.w);
+    const h = Math.max(1, flat.h);
+    if (normCvs.width !== w || normCvs.height !== h) {
+      normCvs.width = w;
+      normCvs.height = h;
+    }
+    const img = normCtx.createImageData(w, h);
+    for (let i = 0; i < w * h; i++) {
+      const v = Math.round(Math.max(0, Math.min(1, flat.data[i] ?? 0)) * 255);
+      const p = i * 4;
+      img.data[p] = v;
+      img.data[p + 1] = v;
+      img.data[p + 2] = v;
+      img.data[p + 3] = 255;
+    }
+    normCtx.putImageData(img, 0, 0);
+    normSub.textContent = normalizeMnist
+      ? 'Centered & scaled digit sent to the network.'
+      : 'Raw uncentered drawing sent to the network.';
+  }
+
   function triggerProbeNow() {
     if (!runAvailable) return;
     const targetVal = targetSel.value === '' ? null : Number(targetSel.value);
     statusEl.classList.remove('is-err');
     statusEl.textContent = 'Running probe…';
-    onProbe({ pixels: pixelsAs2D(), target_class: targetVal });
+    onProbe({ pixels: pixelsAs2D(), target_class: targetVal, normalize: normalizeMnist });
   }
 
   function scheduleProbe() {
@@ -631,6 +708,7 @@ export function createProbePanel(container, callbacks = {}) {
     lastResult = null;
     renderInput();
     renderCamOverlay();
+    renderNormalizedPreview();
     statusEl.classList.remove('is-err');
     statusEl.textContent = 'Canvas cleared.';
   });
@@ -644,6 +722,10 @@ export function createProbePanel(container, callbacks = {}) {
   autoChk.addEventListener('change', () => {
     autoProbe = autoChk.checked;
   });
+  normChk.addEventListener('change', () => {
+    normalizeMnist = normChk.checked;
+    if (lastResult || autoProbe) triggerProbeNow();
+  });
   overlayChk.addEventListener('change', () => {
     showOverlay = overlayChk.checked;
     renderCamOverlay();
@@ -655,6 +737,7 @@ export function createProbePanel(container, callbacks = {}) {
   function renderResult(result) {
     lastResult = result || null;
     renderCamOverlay();
+    renderNormalizedPreview();
 
     if (!result) {
       predTag.textContent = '';

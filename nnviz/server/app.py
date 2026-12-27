@@ -52,6 +52,53 @@ def _slugify_run_id(text: str) -> str:
     return slug or "run"
 
 
+def normalize_mnist_28x28(arr: np.ndarray) -> np.ndarray:
+    """Center and scale a (28, 28) float32 drawing in [0, 1] to MNIST convention.
+
+    Matches ``examples/hw12_mnist/draw_digit.py`` ``preprocess_drawing(center_and_scale=True)``:
+    crop tight bounding box, scale longest side to 20 px with LANCZOS, and place
+    so the glyph center of mass lands at (14.0, 14.0).
+    """
+    arr = np.clip(np.asarray(arr, dtype=np.float32), 0.0, 1.0)
+    if arr.shape != (28, 28):
+        raise ValueError(f"Expected (28, 28) array, got {arr.shape}")
+    if float(arr.max()) <= 0.01:
+        return np.zeros((28, 28), dtype=np.float32)
+
+    ys, xs = np.where(arr > 0.05)
+    if len(ys) == 0:
+        ys, xs = np.where(arr > 0.0)
+    y0, y1 = int(ys.min()), int(ys.max()) + 1
+    x0, x1 = int(xs.min()), int(xs.max()) + 1
+
+    from PIL import Image  # type: ignore
+
+    resample = getattr(Image, "Resampling", Image).LANCZOS
+    pil_crop = Image.fromarray(np.round(arr[y0:y1, x0:x1] * 255.0).astype(np.uint8), mode="L")
+    crop_w, crop_h = pil_crop.size
+    scale = 20.0 / max(crop_w, crop_h)
+    new_w = max(1, min(20, int(round(crop_w * scale))))
+    new_h = max(1, min(20, int(round(crop_h * scale))))
+    glyph = np.asarray(pil_crop.resize((new_w, new_h), resample), dtype=np.float32) / 255.0
+
+    total = float(glyph.sum())
+    if total > 0:
+        gy, gx = np.mgrid[0:new_h, 0:new_w]
+        cy = float((gy * glyph).sum() / total)
+        cx = float((gx * glyph).sum() / total)
+    else:
+        cy, cx = new_h / 2.0, new_w / 2.0
+
+    ox = int(round(14.0 - cx))
+    oy = int(round(14.0 - cy))
+    ox = max(0, min(28 - new_w, ox))
+    oy = max(0, min(28 - new_h, oy))
+
+    out = np.zeros((28, 28), dtype=np.float32)
+    out[oy : oy + new_h, ox : ox + new_w] = np.clip(glyph, 0.0, 1.0)
+    return out
+
+
 def _decode_image_to_28x28(body: dict[str, Any]) -> np.ndarray:
     """Parse ``pixels`` (28x28 floats 0..1) or base64 image into a (28, 28) float32 array."""
     if "pixels" in body and body["pixels"] is not None:
@@ -328,6 +375,9 @@ class NNVizApp:
         except ValueError as exc:
             return 400, {"error": "bad_request", "message": str(exc)}
 
+        if bool(body.get("normalize", False)):
+            img_2d = normalize_mnist_28x28(img_2d)
+
         target_class = body.get("target_class", None)
         if target_class is not None:
             try:
@@ -347,7 +397,9 @@ class NNVizApp:
         except Exception as exc:
             return 500, {"error": "probe_failed", "message": str(exc)}
 
-        return 200, _normalize_probe_result(res)
+        payload = _normalize_probe_result(res)
+        payload["normalized_input"] = np.round(img_2d, 4).tolist()
+        return 200, payload
 
     def _load_examples_dataset(self) -> Optional[tuple[np.ndarray, np.ndarray, str]]:
         """Lazily load & cache 28x28 grayscale example images (MNIST val/test split)."""

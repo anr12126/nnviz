@@ -11,6 +11,7 @@ import { formatParamCount, formatSci, formatShape } from "../protocol.js";
 import { getNodeSubtitle } from "../explainer.js";
 import {
   buildNeuronLayout,
+  hitTestOpCell,
   drawNeuronWeb,
   drawConvAnimation,
   drawPoolAnimation,
@@ -163,6 +164,78 @@ function pointToSegmentDist(px, py, ax, ay, bx, by) {
   return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
 }
 
+function normalizeMatchKey(s) {
+  return String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+function buildProbeLayerMap(graph, probeLayers) {
+  const map = new Map();
+  if (!graph?.nodes?.length || !Array.isArray(probeLayers) || probeLayers.length === 0) {
+    return map;
+  }
+
+  const used = new Set();
+  const byId = new Map();
+  const byNorm = new Map();
+  for (let i = 0; i < probeLayers.length; i++) {
+    const l = probeLayers[i];
+    if (l.id) byId.set(String(l.id).toLowerCase(), i);
+    if (l.name) byId.set(String(l.name).toLowerCase(), i);
+    const nid = normalizeMatchKey(l.id);
+    const nname = normalizeMatchKey(l.name);
+    if (nid && !byNorm.has(nid)) byNorm.set(nid, i);
+    if (nname && !byNorm.has(nname)) byNorm.set(nname, i);
+  }
+
+  // Pass 1: exact / normalized name matches
+  for (const node of graph.nodes) {
+    const candidates = [node.id, node.name].filter(Boolean);
+    let found = -1;
+    for (const c of candidates) {
+      const lc = String(c).toLowerCase();
+      if (byId.has(lc)) {
+        found = byId.get(lc);
+        break;
+      }
+      const norm = normalizeMatchKey(c);
+      if (norm && byNorm.has(norm)) {
+        found = byNorm.get(norm);
+        break;
+      }
+    }
+    if (found >= 0) {
+      map.set(node.id, probeLayers[found]);
+      used.add(found);
+    }
+  }
+
+  // Pass 2: fallback by op kind sequence (handles FX names like conv_0 / linear_0)
+  const bucketMap = new Map();
+  for (let i = 0; i < probeLayers.length; i++) {
+    if (used.has(i)) continue;
+    const l = probeLayers[i];
+    const kind = String(l.op_kind || "other").toLowerCase();
+    const bucket = kind === "head" ? "linear" : kind;
+    if (!bucketMap.has(bucket)) bucketMap.set(bucket, []);
+    bucketMap.get(bucket).push(l);
+  }
+  const cursors = new Map();
+  for (const node of graph.nodes) {
+    if (map.has(node.id)) continue;
+    const vk = classifyOpVisual(node);
+    const bucket = vk === "linear" ? "linear" : vk;
+    const list = bucketMap.get(bucket);
+    if (!list || list.length === 0) continue;
+    const idx = cursors.get(bucket) || 0;
+    if (idx < list.length) {
+      map.set(node.id, list[idx]);
+      cursors.set(bucket, idx + 1);
+    }
+  }
+
+  return map;
+}
+
 export class DagLayer {
   constructor(weightAtlas) {
     this.atlas = weightAtlas;
@@ -208,16 +281,20 @@ export class DagLayer {
   }
 
   /**
-   * Hit-test individual neurons and weight lines inside zoomed-in Linear/MLP/Head layers.
-   * Returns `{ type: "neuron"|"weight", node, neuronInfo|weightInfo, id }` or `null`.
+   * Hit-test individual calculated cells (Conv/Pool/ReLU/Linear/Head), neurons, and weight lines
+   * inside zoomed-in graph layers. Returns `{ type: "formula"|"neuron"|"weight", ... }` or `null`.
    */
-  hitTestDetail(wx, wy, graph, stepData, zoom, maxNeurons = 12) {
-    if (!graph?.nodes?.length || zoom <= 1.25) return null;
+  hitTestDetail(wx, wy, graph, stepData, zoom, maxNeurons = 12, { probeLayers = [], timeSec = 0 } = {}) {
+    if (!graph?.nodes?.length || zoom < 1.15) return null;
     const nodesState = stepData?.nodes || {};
+    const probeMap = buildProbeLayerMap(graph, probeLayers);
 
     for (let i = graph.nodes.length - 1; i >= 0; i--) {
       const node = graph.nodes[i];
-      if (classifyOpVisual(node) !== "linear") continue;
+      const visualKind = classifyOpVisual(node);
+      if (visualKind !== "linear" && visualKind !== "conv" && visualKind !== "pool" && visualKind !== "activation") {
+        continue;
+      }
 
       const box = getNodeBox(node);
       if (wx < box.x || wx > box.x + box.w || wy < box.y || wy > box.y + box.h) continue;
@@ -225,15 +302,35 @@ export class DagLayer {
       const inner = getMicroInnerBox(box);
       if (wx < inner.x || wx > inner.x + inner.w || wy < inner.y || wy > inner.y + inner.h) continue;
 
-      const vt = getVirtualVisualTransform(inner, "linear");
+      const vt = getVirtualVisualTransform(inner, visualKind);
       const lx = (wx - vt.tx) / vt.scale;
       const ly = (wy - vt.ty) / vt.scale;
       const nodeState = nodesState[node.id] || null;
+      const probeLayer = probeMap.get(node.id) || null;
+
+      // 1. Check unified color-coded formula cell hit-tester first
+      if (typeof hitTestOpCell === "function") {
+        const formulaInfo = hitTestOpCell(node, nodeState, vt.box, lx, ly, {
+          probeLayer,
+          timeSec,
+          maxNeurons,
+        });
+        if (formulaInfo) {
+          return {
+            type: "formula",
+            id: `${node.id}:cell:${formulaInfo.title || "op"}`,
+            node,
+            formulaInfo,
+          };
+        }
+      }
+
+      if (visualKind !== "linear") continue;
+
       const layout = buildNeuronLayout(node, nodeState, vt.box, maxNeurons);
       if (!layout) continue;
 
       const hitPad = Math.max(2, 5 / (zoom * vt.scale));
-      // 1. Check neuron circles first (outputs then inputs)
       for (const n of layout.outputs || []) {
         if (Math.hypot(lx - n.x, ly - n.y) <= (n.r || 5) + hitPad) {
           return {
@@ -267,7 +364,6 @@ export class DagLayer {
         }
       }
 
-      // 2. Check weight connection lines
       const edgeTol = Math.max(2.5, 5 / (zoom * vt.scale));
       let bestEdge = null;
       let bestDist = edgeTol;
@@ -344,6 +440,7 @@ export class DagLayer {
     maxNeurons = 12,
     showMath = false,
     tourStage = null,
+    probeLayers = [],
   }) {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, width, height);
@@ -362,6 +459,7 @@ export class DagLayer {
     const nodesState = stepData?.nodes || {};
     const stepKey = stepData?.step ?? 0;
     const tourNodeId = tourStage?.nodeId || null;
+    const probeMap = buildProbeLayerMap(graph, probeLayers);
 
     let maxGrad = 1e-6;
     for (const ns of Object.values(nodesState)) {
@@ -415,7 +513,14 @@ export class DagLayer {
         camera,
         width,
         height,
-        { maxNeurons, hoveredDetail: activeDetail, timeSec, flowMode, showMath }
+        {
+          maxNeurons,
+          hoveredDetail: activeDetail,
+          timeSec,
+          flowMode,
+          showMath,
+          probeLayer: probeMap.get(node.id) || null,
+        }
       );
     }
 
@@ -1118,7 +1223,14 @@ export class DagLayer {
   _drawNodeMicro(ctx, node, box, nodeState, stepKey, camera, viewW, viewH, opts = {}) {
     const { x, y, w, h } = box;
     const pad = 6;
-    const { maxNeurons = 12, hoveredDetail = null, timeSec = 0, flowMode = "both", showMath = false } = opts;
+    const {
+      maxNeurons = 12,
+      hoveredDetail = null,
+      timeSec = 0,
+      flowMode = "both",
+      showMath = false,
+      probeLayer = null,
+    } = opts;
 
     // Header
     ctx.fillStyle = COLORS.ink;
@@ -1181,7 +1293,7 @@ export class DagLayer {
     ctx.strokeRect(inner.x, inner.y, inner.w, inner.h);
 
     const visualKind = classifyOpVisual(node);
-    const visualOpts = { maxNeurons, hoveredDetail, timeSec, flowMode, showMath };
+    const visualOpts = { maxNeurons, hoveredDetail, timeSec, flowMode, showMath, probeLayer };
 
     ctx.save();
     ctx.beginPath();

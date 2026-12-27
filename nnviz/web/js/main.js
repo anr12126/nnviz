@@ -182,21 +182,67 @@ function syncLayerStage() {
   });
 }
 
-function openLayerStage(layerIdx = state.activeLayerIdx) {
+function focusLayerIndex(layerIdx = state.activeLayerIdx) {
+  const nodes = state.meta?.graph?.nodes || [];
   const layers = getProbeLayers();
-  if (layers.length > 0) {
-    state.activeLayerIdx = Math.max(0, Math.min(layers.length - 1, layerIdx));
-  } else {
-    state.activeLayerIdx = 0;
-  }
-  els.layerSelect.value = String(state.activeLayerIdx);
+  if (nodes.length === 0) return;
+
+  if (state.activeView !== "graph") setActiveView("graph");
   dismissOnboarding();
   stopPlayback();
-  state.layerStageOpen = true;
-  els.btnLayerOpen.classList.add("is-active");
-  els.layerStageHost.classList.remove("is-hidden");
-  layerStage.setVisible(true);
-  syncLayerStage();
+
+  if (layers.length > 0) {
+    state.activeLayerIdx = Math.max(0, Math.min(layers.length - 1, layerIdx));
+    els.layerSelect.value = String(state.activeLayerIdx);
+    const layer = layers[state.activeLayerIdx];
+    const matchNode = findNodeForLayer(layer, nodes);
+    if (matchNode) {
+      state.selectedNodeId = matchNode.id;
+      renderer.setSelectedNode(matchNode.id);
+      updateInspector();
+      renderer.focusNode(matchNode.id, 3.0);
+      return;
+    }
+  }
+
+  // Fallback directly to graph node index if no probe layer matched
+  const idx = Math.max(0, Math.min(nodes.length - 1, layerIdx));
+  state.activeLayerIdx = idx;
+  const node = nodes[idx];
+  state.selectedNodeId = node.id;
+  renderer.setSelectedNode(node.id);
+  updateInspector();
+  renderer.focusNode(node.id, 3.0);
+}
+
+function findNodeForLayer(layer, nodes) {
+  if (!layer || !nodes?.length) return null;
+  const lid = String(layer.id || "").toLowerCase();
+  const lname = String(layer.name || "").toLowerCase();
+  const normLid = lid.replace(/[^a-z0-9]/g, "");
+  const normLname = lname.replace(/[^a-z0-9]/g, "");
+
+  let match = nodes.find((n) => {
+    const nid = String(n.id || "").toLowerCase();
+    const nname = String(n.name || "").toLowerCase();
+    return nid === lid || nname === lid || nid === lname || nname === lname;
+  });
+  if (match) return match;
+
+  match = nodes.find((n) => {
+    const nnid = String(n.id || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+    const nnname = String(n.name || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+    return (
+      (normLid && (nnid === normLid || nnname === normLid || nnid.endsWith(normLid))) ||
+      (normLname && (nnid === normLname || nnname === normLname || nnid.endsWith(normLname)))
+    );
+  });
+  return match || null;
+}
+
+function openLayerStage(layerIdx = state.activeLayerIdx) {
+  // v0.4: unified single zoomable graph — smoothly fly & zoom camera straight to the layer
+  focusLayerIndex(layerIdx);
 }
 
 function closeLayerStage() {
@@ -204,16 +250,15 @@ function closeLayerStage() {
   els.btnLayerOpen.classList.remove("is-active");
   els.layerStageHost.classList.add("is-hidden");
   layerStage.setVisible(false);
-  requestAnimationFrame(() => renderer.resize());
+  renderer.fitGraph(false);
 }
 
 function stepLayer(delta) {
   const layers = getProbeLayers();
-  if (layers.length === 0) return;
-  const next = Math.max(0, Math.min(layers.length - 1, state.activeLayerIdx + delta));
-  state.activeLayerIdx = next;
-  els.layerSelect.value = String(next);
-  syncLayerStage();
+  const total = layers.length || (state.meta?.graph?.nodes?.length || 0);
+  if (total === 0) return;
+  const next = Math.max(0, Math.min(total - 1, state.activeLayerIdx + delta));
+  focusLayerIndex(next);
 }
 
 function findLayerIndexForNode(nodeId) {
@@ -272,7 +317,11 @@ function selectNode(nodeId, { openStage = false } = {}) {
   }
   if (openStage && nodeId) {
     const layerIdx = findLayerIndexForNode(nodeId);
-    openLayerStage(layerIdx >= 0 ? layerIdx : 0);
+    if (layerIdx >= 0) {
+      state.activeLayerIdx = layerIdx;
+      els.layerSelect.value = String(layerIdx);
+    }
+    renderer.focusNode(nodeId, 3.0);
   }
 }
 
@@ -355,6 +404,7 @@ function currentExample() {
 
 function applyProbeResult(res, { stepIdx, epoch, errorMessage } = {}) {
   state.lastProbeResult = res || null;
+  renderer.setProbeLayers(Array.isArray(res?.layers) ? res.layers : []);
   ioStage.updatePrediction(res, { stepIdx, epoch, errorMessage });
   populateLayerSelect();
   if (state.layerStageOpen) {
@@ -701,21 +751,18 @@ els.runSelect.addEventListener("change", (evt) => {
 
 els.btnLayerPrev.addEventListener("click", () => {
   stepLayer(-1);
-  if (!state.layerStageOpen) openLayerStage(state.activeLayerIdx);
 });
 
 els.btnLayerNext.addEventListener("click", () => {
   stepLayer(1);
-  if (!state.layerStageOpen) openLayerStage(state.activeLayerIdx);
 });
 
 els.layerSelect.addEventListener("change", (evt) => {
-  openLayerStage(Number(evt.target.value) || 0);
+  focusLayerIndex(Number(evt.target.value) || 0);
 });
 
 els.btnLayerOpen.addEventListener("click", () => {
-  if (state.layerStageOpen) closeLayerStage();
-  else openLayerStage(state.activeLayerIdx);
+  focusLayerIndex(state.activeLayerIdx);
 });
 
 els.neuronSlider.addEventListener("input", (evt) => {
@@ -774,7 +821,7 @@ window.addEventListener("keydown", (evt) => {
   if (evt.key === "Enter" && state.activeView === "graph") {
     evt.preventDefault();
     const layerIdx = findLayerIndexForNode(state.selectedNodeId);
-    openLayerStage(layerIdx >= 0 ? layerIdx : state.activeLayerIdx);
+    focusLayerIndex(layerIdx >= 0 ? layerIdx : state.activeLayerIdx);
     return;
   }
 

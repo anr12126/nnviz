@@ -139,6 +139,77 @@ export class DagTooltip {
     this.showCard(getWeightExplainer(info), sx, sy, viewportW, viewportH);
   }
 
+  /**
+   * Render a color-coded real-data formula tooltip with legend directly below.
+   * Matches `hitTestOpCell` descriptor:
+   *   { title, category, formula, parts: [{text, role}], legend: [{label, color}], note }
+   */
+  showFormula(info, sx, sy, viewportW, viewportH) {
+    if (!this.el || !info) return;
+    const roleColor = {
+      input: "#1C1B18",
+      weight: "#2F5D8A",
+      weight_pos: "#2F5D8A",
+      weight_neg: "#C94A2E",
+      bias: "#B8860B",
+      output: "#3D6B52",
+      op: "#5A564D",
+    };
+
+    const parts = Array.isArray(info.parts) ? info.parts : [];
+    const formulaInner = parts.length
+      ? parts
+          .map((p) => {
+            const color = p.color || roleColor[p.role] || "#1C1B18";
+            const weight = p.role && p.role !== "op" ? "700" : "400";
+            return `<span style="color:${escapeHtml(color)};font-weight:${weight};">${escapeHtml(p.text)}</span>`;
+          })
+          .join("")
+      : escapeHtml(info.formula || "");
+
+    const legend = Array.isArray(info.legend) && info.legend.length
+      ? info.legend
+      : [
+          { label: "input", color: "#1C1B18" },
+          { label: "weight (+/−)", color: "#2F5D8A" },
+          { label: "bias", color: "#B8860B" },
+          { label: "output", color: "#3D6B52" },
+        ];
+
+    const legendHtml = legend
+      .map(
+        (item) =>
+          `<span style="display:inline-flex;align-items:center;gap:4px;font-family:var(--font-mono,monospace);font-size:9px;color:var(--ink-muted,#5A564D);white-space:nowrap;">` +
+          `<span style="display:inline-block;width:7px;height:7px;background:${escapeHtml(item.color)};border:1px solid rgba(28,27,24,0.2);"></span>` +
+          `${escapeHtml(item.label)}</span>`
+      )
+      .join("");
+
+    const noteHtml = info.note
+      ? `<div style="margin-top:6px;font-size:11px;line-height:1.35;color:var(--ink-muted,#5A564D);">${escapeHtml(info.note)}</div>`
+      : "";
+
+    this.el.innerHTML = `
+      <div class="tt-head">
+        <span class="tt-title">${escapeHtml(info.title || "Calculation")}</span>
+        <span class="tt-kind" style="padding:1px 5px;border:1px solid var(--rule,#D4CFC3);background:var(--paper-elevated,#EFECE4);">${escapeHtml(info.category || "Formula")}</span>
+      </div>
+      <div style="padding:6px 7px;background:var(--paper-elevated,#EFECE4);border:1px solid var(--rule,#D4CFC3);font-family:var(--font-mono,monospace);font-size:11px;line-height:1.45;word-break:break-word;">
+        ${formulaInner}
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:6px 10px;margin-top:5px;padding-bottom:2px;border-bottom:1px solid var(--rule-faint,#E4E0D6);">
+        ${legendHtml}
+      </div>
+      ${noteHtml}
+    `;
+
+    this._lastCard = null;
+    const vw = viewportW ?? window.innerWidth;
+    const vh = viewportH ?? window.innerHeight;
+    this._lastPos = { sx, sy, viewportW: vw, viewportH: vh };
+    this._position(sx, sy, vw, vh);
+  }
+
   _position(sx, sy, viewportW, viewportH) {
     this.el.classList.add("is-visible");
     this.visible = true;

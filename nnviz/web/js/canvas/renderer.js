@@ -42,6 +42,7 @@ export class GraphRenderer {
     this.maxNeurons = maxNeurons;
     this.showMath = Boolean(showMath);
     this.tourStage = null;
+    this.probeLayers = [];
 
     this.tooltip.setShowMath?.(this.showMath);
 
@@ -102,6 +103,10 @@ export class GraphRenderer {
   setMaxNeurons(n) {
     const val = Math.round(Number(n) || 12);
     this.maxNeurons = Math.max(4, Math.min(32, val));
+  }
+
+  setProbeLayers(layers) {
+    this.probeLayers = Array.isArray(layers) ? layers : [];
   }
 
   setTourStage(stage) {
@@ -247,17 +252,24 @@ export class GraphRenderer {
 
       const world = this.camera.screenToWorld(pos.x, pos.y);
 
-      // 1. Check neuron/weight detail inside zoomed-in Linear/MLP/Head layers FIRST
+      // 1. Check calculated op cells / neuron / weight detail inside zoomed-in layers FIRST
       const detail = this.dag.hitTestDetail(
         world.x,
         world.y,
         this.graph,
         this.stepData,
         this.camera.zoom,
-        this.maxNeurons
+        this.maxNeurons,
+        { probeLayers: this.probeLayers, timeSec: this._timeSec }
       );
       this.hoveredDetail = detail;
 
+      if (detail?.type === "formula") {
+        this.hovered = null;
+        this.container.classList.add("is-hover-node");
+        this.tooltip.showFormula?.(detail.formulaInfo, pos.x, pos.y, this._width, this._height);
+        return;
+      }
       if (detail?.type === "neuron") {
         this.hovered = null;
         this.container.classList.add("is-hover-node");
@@ -368,6 +380,7 @@ export class GraphRenderer {
           maxNeurons: this.maxNeurons,
           showMath: this.showMath,
           tourStage: this.tourStage,
+          probeLayers: this.probeLayers,
         });
       }
 

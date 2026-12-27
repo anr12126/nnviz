@@ -2,10 +2,10 @@
  * Smooth spring-damped 2D camera with semantic zoom LOD classification.
  */
 
-export const LOD_MACRO_MAX = 0.65;
-export const LOD_MICRO_MIN = 1.6;
+export const LOD_MACRO_MAX = 0.55;
+export const LOD_MICRO_MIN = 1.25;
 export const MIN_ZOOM = 0.14;
-export const MAX_ZOOM = 6.0;
+export const MAX_ZOOM = 8.0;
 
 export class Camera {
   constructor() {

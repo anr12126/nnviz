@@ -7,31 +7,31 @@ from collections import defaultdict, deque
 from .ir import EdgeIR, GraphIR, NodeIR
 
 _NODE_SIZES: dict[str, tuple[float, float]] = {
-    "input": (76.0, 48.0),
-    "output": (76.0, 48.0),
-    "conv": (128.0, 72.0),
-    "linear": (124.0, 68.0),
-    "norm": (96.0, 44.0),
-    "activation": (82.0, 42.0),
-    "pool": (92.0, 48.0),
-    "dropout": (88.0, 42.0),
-    "flatten": (92.0, 44.0),
-    "reshape": (92.0, 44.0),
-    "embedding": (120.0, 64.0),
-    "add": (52.0, 52.0),
-    "mul": (52.0, 52.0),
-    "concat": (56.0, 56.0),
-    "split": (56.0, 56.0),
-    "identity": (72.0, 40.0),
+    "input": (82.0, 52.0),
+    "output": (82.0, 52.0),
+    "conv": (144.0, 82.0),
+    "linear": (132.0, 74.0),
+    "norm": (100.0, 48.0),
+    "activation": (104.0, 54.0),
+    "pool": (108.0, 58.0),
+    "dropout": (92.0, 44.0),
+    "flatten": (96.0, 46.0),
+    "reshape": (96.0, 46.0),
+    "embedding": (124.0, 68.0),
+    "add": (54.0, 54.0),
+    "mul": (54.0, 54.0),
+    "concat": (58.0, 58.0),
+    "split": (58.0, 58.0),
+    "identity": (76.0, 42.0),
 }
-_DEFAULT_SIZE = (104.0, 52.0)
+_DEFAULT_SIZE = (108.0, 54.0)
 
-_H_GAP = 56.0
-_V_GAP = 44.0
-_SKIP_MARGIN = 34.0
-_SKIP_LANE_STEP = 22.0
-_PAD_X = 64.0
-_PAD_Y = 72.0
+_H_GAP = 72.0
+_V_GAP = 58.0
+_SKIP_MARGIN = 44.0
+_SKIP_LANE_STEP = 26.0
+_PAD_X = 76.0
+_PAD_Y = 84.0
 
 
 def _node_size(node: NodeIR) -> tuple[float, float]:
