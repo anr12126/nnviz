@@ -1,0 +1,802 @@
+/**
+ * Crisp drafting-paper DAG renderer with 3 semantic zoom LOD levels:
+ *   Macro (< 0.65×)    : clean drafting boxes, branch lanes, arched skips, concise labels
+ *   Meso  (0.65–1.6×)  : inline mini histograms, dead-ReLU badges, kernel previews, shapes
+ *   Micro (> 1.6×)     : weight matrix heatmap tiles, conv filter grids, exact readouts
+ */
+import { formatParamCount, formatSci, formatShape } from "../protocol.js";
+
+const COLORS = {
+  paper: "#F5F2EB",
+  paperElevated: "#EFECE4",
+  paperCell: "#FAF8F3",
+  paperSunken: "#E8E4DA",
+  rule: "#D4CFC3",
+  ruleStrong: "#BDB6A6",
+  ruleFaint: "#E4E0D6",
+  ink: "#1C1B18",
+  inkMuted: "#5A564D",
+  inkFaint: "#8A8579",
+  slate: "#2F5D8A",
+  slateSoft: "rgba(47, 93, 138, 0.14)",
+  vermilion: "#C94A2E",
+  vermilionSoft: "rgba(201, 74, 46, 0.14)",
+  ochre: "#B8860B",
+  ochreSoft: "rgba(184, 134, 11, 0.15)",
+  sage: "#3D6B52",
+  sageSoft: "rgba(61, 107, 82, 0.14)",
+};
+
+const FONT_MONO = '"SF Mono", "JetBrains Mono", ui-monospace, Menlo, monospace';
+const FONT_SANS = '"Inter", "Helvetica Neue", Helvetica, Arial, system-ui, sans-serif';
+
+export function getNodeBox(node) {
+  const layout = node?.attrs?.layout || node?.layout;
+  if (layout && Number.isFinite(layout.x) && Number.isFinite(layout.y)) {
+    return {
+      x: Number(layout.x),
+      y: Number(layout.y),
+      w: Math.max(48, Number(layout.w || 140)),
+      h: Math.max(36, Number(layout.h || 72)),
+    };
+  }
+  return { x: 0, y: 0, w: 140, h: 72 };
+}
+
+function getEdgePoints(edge, nodeMap) {
+  const pts = edge.points || edge.attrs?.points;
+  if (Array.isArray(pts) && pts.length >= 2) {
+    return pts.map((p) => (Array.isArray(p) ? { x: p[0], y: p[1] } : p));
+  }
+  const src = nodeMap.get(edge.src);
+  const dst = nodeMap.get(edge.dst);
+  if (!src || !dst) return [];
+  const a = getNodeBox(src);
+  const b = getNodeBox(dst);
+  const sx = a.x + a.w;
+  const sy = a.y + a.h * 0.5;
+  const ex = b.x;
+  const ey = b.y + b.h * 0.5;
+  if (edge.kind === "skip") {
+    const lift = Math.max(54, Math.abs(ex - sx) * 0.16);
+    const cy = Math.min(a.y, b.y) - lift;
+    return [
+      { x: a.x + a.w * 0.5, y: a.y },
+      { x: a.x + a.w * 0.5, y: cy },
+      { x: b.x + b.w * 0.5, y: cy },
+      { x: b.x + b.w * 0.5, y: b.y },
+    ];
+  }
+  const mx = (sx + ex) * 0.5;
+  return [
+    { x: sx, y: sy },
+    { x: mx, y: sy },
+    { x: mx, y: ey },
+    { x: ex, y: ey },
+  ];
+}
+
+function getAccentForNode(node) {
+  if (node.is_head) return COLORS.sage;
+  if (node.is_conv) return COLORS.slate;
+  if (node.is_linear) return COLORS.slate;
+  if (node.is_activation) return COLORS.ochre;
+  if (node.is_merge) return COLORS.sage;
+  if (node.is_norm) return COLORS.inkMuted;
+  if (node.is_pool) return COLORS.inkMuted;
+  return COLORS.ink;
+}
+
+function findBlob(nodeState, candidates) {
+  if (!nodeState) return null;
+  const blobs = nodeState.blobs || {};
+  for (const name of candidates) {
+    const b = blobs[name];
+    if (b && b.data && b.data.length > 0) return { name, ...b };
+  }
+  return null;
+}
+
+function pointToSegmentDist(px, py, ax, ay, bx, by) {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq < 1e-6) return Math.hypot(px - ax, py - ay);
+  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq));
+  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+}
+
+export class DagLayer {
+  constructor(weightAtlas) {
+    this.atlas = weightAtlas;
+    this._nodeMap = new Map();
+  }
+
+  computeBounds(graph) {
+    const nodes = graph?.nodes || [];
+    if (nodes.length === 0) return { minX: -200, minY: -120, maxX: 200, maxY: 120 };
+
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+
+    for (const node of nodes) {
+      const b = getNodeBox(node);
+      if (b.x < minX) minX = b.x;
+      if (b.y < minY) minY = b.y;
+      if (b.x + b.w > maxX) maxX = b.x + b.w;
+      if (b.y + b.h > maxY) maxY = b.y + b.h;
+    }
+
+    this._rebuildNodeMap(graph);
+    for (const edge of graph.edges || []) {
+      const pts = getEdgePoints(edge, this._nodeMap);
+      for (const p of pts) {
+        if (p.x < minX) minX = p.x;
+        if (p.y < minY) minY = p.y;
+        if (p.x > maxX) maxX = p.x;
+        if (p.y > maxY) maxY = p.y;
+      }
+    }
+
+    return { minX: minX - 24, minY: minY - 24, maxX: maxX + 24, maxY: maxY + 24 };
+  }
+
+  _rebuildNodeMap(graph) {
+    this._nodeMap.clear();
+    for (const node of graph?.nodes || []) {
+      this._nodeMap.set(node.id, node);
+    }
+  }
+
+  hitTest(graph, worldX, worldY, zoom) {
+    if (!graph?.nodes?.length) return null;
+    this._rebuildNodeMap(graph);
+
+    // Prefer nodes first (topmost/last drawn)
+    for (let i = graph.nodes.length - 1; i >= 0; i--) {
+      const node = graph.nodes[i];
+      const b = getNodeBox(node);
+      if (worldX >= b.x && worldX <= b.x + b.w && worldY >= b.y && worldY <= b.y + b.h) {
+        return { type: "node", item: node, id: node.id };
+      }
+    }
+
+    // Then edges within 8 screen px tolerance
+    const tol = Math.max(4, 8 / Math.max(0.2, zoom));
+    for (const edge of graph.edges || []) {
+      const pts = getEdgePoints(edge, this._nodeMap);
+      for (let i = 0; i < pts.length - 1; i++) {
+        const d = pointToSegmentDist(worldX, worldY, pts[i].x, pts[i].y, pts[i + 1].x, pts[i + 1].y);
+        if (d <= tol) {
+          return {
+            type: "edge",
+            item: edge,
+            id: `${edge.src}->${edge.dst}`,
+            srcNode: this._nodeMap.get(edge.src),
+            dstNode: this._nodeMap.get(edge.dst),
+          };
+        }
+      }
+    }
+
+    return null;
+  }
+
+  render({
+    ctx,
+    dpr,
+    width,
+    height,
+    camera,
+    graph,
+    stepData,
+    selectedNodeId,
+    hovered,
+    flowMode,
+    timeSec,
+    pointerScreen,
+  }) {
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, width, height);
+
+    if (this.atlas?.gl) {
+      this.atlas.beginGlFrame(dpr, width, height);
+    }
+
+    // 1. Subtle drafting-paper grid background
+    this._drawDraftingGrid(ctx, width, height, camera);
+
+    if (!graph?.nodes?.length) return;
+    this._rebuildNodeMap(graph);
+
+    const lod = camera.getLod();
+    const nodesState = stepData?.nodes || {};
+    const stepKey = stepData?.step ?? 0;
+
+    // Normalize gradient norms for edge thickness scaling
+    let maxGrad = 1e-6;
+    for (const ns of Object.values(nodesState)) {
+      const g = ns?.g_stats?.l2;
+      if (Number.isFinite(g) && g > maxGrad) maxGrad = g;
+    }
+
+    // Transform to world space for vector drafting layer
+    ctx.save();
+    ctx.translate(width * 0.5, height * 0.5);
+    ctx.scale(camera.zoom, camera.zoom);
+    ctx.translate(-camera.x, -camera.y);
+
+    // 2. Branch lane hairlines (subtle horizontal grouping)
+    this._drawBranchLanes(ctx, graph, lod);
+
+    // 3. Edges (forward / gradients / both + marching dashes)
+    for (const edge of graph.edges || []) {
+      const isHovered = hovered?.type === "edge" && hovered.id === `${edge.src}->${edge.dst}`;
+      const isRelated =
+        selectedNodeId && (edge.src === selectedNodeId || edge.dst === selectedNodeId);
+      const dstState = nodesState[edge.dst];
+      const srcState = nodesState[edge.src];
+      const gNorm = dstState?.g_stats?.l2 ?? srcState?.g_stats?.l2 ?? null;
+      this._drawEdge(ctx, edge, gNorm, maxGrad, flowMode, timeSec, isHovered, isRelated, lod);
+    }
+
+    // 4. Nodes
+    for (const node of graph.nodes) {
+      const box = getNodeBox(node);
+      // Frustum cull
+      const tl = camera.worldToScreen(box.x, box.y);
+      const br = camera.worldToScreen(box.x + box.w, box.y + box.h);
+      if (br.x < -40 || tl.x > width + 40 || br.y < -40 || tl.y > height + 40) continue;
+
+      const nodeState = nodesState[node.id] || null;
+      const isSelected = node.id === selectedNodeId;
+      const isHovered = hovered?.type === "node" && hovered.id === node.id;
+
+      this._drawNode(ctx, node, box, nodeState, stepKey, lod, isSelected, isHovered, camera, width, height);
+    }
+
+    ctx.restore();
+
+    // 5. Crisp hairline crosshair when hovering a node or edge
+    if (hovered && pointerScreen) {
+      this._drawCrosshair(ctx, pointerScreen.x, pointerScreen.y, width, height);
+    }
+  }
+
+  _drawDraftingGrid(ctx, width, height, camera) {
+    const baseStep = 40;
+    const screenStep = baseStep * camera.zoom;
+    const minorStep = screenStep < 14 ? baseStep * 4 : baseStep;
+    const pxMinor = minorStep * camera.zoom;
+
+    if (pxMinor < 8) return;
+
+    const topLeft = camera.screenToWorld(0, 0);
+    const bottomRight = camera.screenToWorld(width, height);
+    const startX = Math.floor(topLeft.x / minorStep) * minorStep;
+    const startY = Math.floor(topLeft.y / minorStep) * minorStep;
+
+    ctx.save();
+    ctx.strokeStyle = COLORS.ruleFaint;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let x = startX; x <= bottomRight.x; x += minorStep) {
+      const sx = Math.round((x - camera.x) * camera.zoom + width * 0.5) + 0.5;
+      ctx.moveTo(sx, 0);
+      ctx.lineTo(sx, height);
+    }
+    for (let y = startY; y <= bottomRight.y; y += minorStep) {
+      const sy = Math.round((y - camera.y) * camera.zoom + height * 0.5) + 0.5;
+      ctx.moveTo(0, sy);
+      ctx.lineTo(width, sy);
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  _drawBranchLanes(ctx, graph, lod) {
+    const groups = new Map();
+    for (const node of graph.nodes) {
+      const g = node.branch_group;
+      if (!g || g === "main" || g === "trunk") continue;
+      const box = getNodeBox(node);
+      if (!groups.has(g)) {
+        groups.set(g, { minX: box.x, minY: box.y, maxX: box.x + box.w, maxY: box.y + box.h });
+      } else {
+        const r = groups.get(g);
+        r.minX = Math.min(r.minX, box.x);
+        r.minY = Math.min(r.minY, box.y);
+        r.maxX = Math.max(r.maxX, box.x + box.w);
+        r.maxY = Math.max(r.maxY, box.y + box.h);
+      }
+    }
+
+    if (groups.size === 0) return;
+
+    ctx.save();
+    for (const [name, r] of groups.entries()) {
+      const pad = 12;
+      ctx.fillStyle = "rgba(232, 228, 218, 0.35)";
+      ctx.strokeStyle = COLORS.rule;
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 3]);
+      ctx.fillRect(r.minX - pad, r.minY - pad, r.maxX - r.minX + pad * 2, r.maxY - r.minY + pad * 2);
+      ctx.strokeRect(r.minX - pad, r.minY - pad, r.maxX - r.minX + pad * 2, r.maxY - r.minY + pad * 2);
+      ctx.setLineDash([]);
+
+      if (lod !== "macro") {
+        ctx.fillStyle = COLORS.inkFaint;
+        ctx.font = `600 9px ${FONT_MONO}`;
+        ctx.textAlign = "left";
+        ctx.textBaseline = "bottom";
+        ctx.fillText(String(name).toUpperCase(), r.minX - pad + 4, r.minY - pad - 2);
+      }
+    }
+    ctx.restore();
+  }
+
+  _tracePolyline(ctx, pts, isSkip) {
+    if (pts.length < 2) return;
+    ctx.beginPath();
+    ctx.moveTo(pts[0].x, pts[0].y);
+    if (isSkip && pts.length === 4) {
+      ctx.bezierCurveTo(pts[1].x, pts[1].y, pts[2].x, pts[2].y, pts[3].x, pts[3].y);
+      return;
+    }
+    if (pts.length === 4 && !isSkip) {
+      ctx.bezierCurveTo(pts[1].x, pts[1].y, pts[2].x, pts[2].y, pts[3].x, pts[3].y);
+      return;
+    }
+    for (let i = 1; i < pts.length; i++) {
+      ctx.lineTo(pts[i].x, pts[i].y);
+    }
+  }
+
+  _drawArrowHead(ctx, pts, color, size) {
+    const end = pts[pts.length - 1];
+    const prev = pts[pts.length - 2];
+    const angle = Math.atan2(end.y - prev.y, end.x - prev.x);
+    ctx.save();
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(end.x, end.y);
+    ctx.lineTo(end.x - size * Math.cos(angle - 0.42), end.y - size * Math.sin(angle - 0.42));
+    ctx.lineTo(end.x - size * Math.cos(angle + 0.42), end.y - size * Math.sin(angle + 0.42));
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  _drawEdge(ctx, edge, gNorm, maxGrad, flowMode, timeSec, isHovered, isRelated, lod) {
+    const pts = getEdgePoints(edge, this._nodeMap);
+    if (pts.length < 2) return;
+
+    const kind = edge.kind || "flow";
+    const isSkip = kind === "skip";
+    const gradRatio = Number.isFinite(gNorm) && maxGrad > 0 ? Math.min(1, Math.log10(1 + (gNorm / maxGrad) * 9)) : 0.2;
+    const baseW = isHovered ? 2.6 : isRelated ? 2.0 : 1.0 + gradRatio * 1.4;
+
+    ctx.save();
+    ctx.lineCap = "butt";
+    ctx.lineJoin = "round";
+
+    // Forward base stroke
+    if (flowMode === "forward" || flowMode === "both") {
+      const fwdColor = isSkip ? COLORS.sage : COLORS.slate;
+      ctx.strokeStyle = isHovered || isRelated ? fwdColor : isSkip ? "rgba(61,107,82,0.75)" : "rgba(47,93,138,0.62)";
+      ctx.lineWidth = flowMode === "both" ? baseW * 0.9 : baseW;
+      if (isSkip) ctx.setLineDash([5, 3]);
+      this._tracePolyline(ctx, pts, isSkip);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Subtle forward marching dash
+      ctx.strokeStyle = fwdColor;
+      ctx.lineWidth = Math.max(1.0, baseW * 0.65);
+      ctx.setLineDash([6, 18]);
+      ctx.lineDashOffset = -(timeSec * 22);
+      this._tracePolyline(ctx, pts, isSkip);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      this._drawArrowHead(ctx, pts, fwdColor, lod === "macro" ? 7 : 6);
+    }
+
+    // Backward gradient overlay
+    if (flowMode === "gradients" || flowMode === "both") {
+      const gradAlpha = isHovered || isRelated ? 0.95 : flowMode === "gradients" ? 0.85 : 0.45 + gradRatio * 0.4;
+      ctx.strokeStyle = `rgba(201, 74, 46, ${gradAlpha.toFixed(2)})`;
+      ctx.lineWidth = flowMode === "gradients" ? baseW * 1.05 : Math.max(0.9, baseW * 0.6);
+      ctx.setLineDash(flowMode === "gradients" ? [] : [4, 14]);
+      ctx.lineDashOffset = flowMode === "gradients" ? 0 : timeSec * 18;
+      this._tracePolyline(ctx, pts, isSkip);
+      ctx.stroke();
+
+      if (flowMode === "gradients") {
+        ctx.setLineDash([5, 16]);
+        ctx.lineDashOffset = timeSec * 24;
+        ctx.strokeStyle = COLORS.vermilion;
+        ctx.lineWidth = Math.max(1.1, baseW * 0.7);
+        this._tracePolyline(ctx, pts, isSkip);
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+    }
+
+    // Edge label in meso/micro for skip/concat
+    if ((isSkip || kind === "concat" || isHovered) && lod !== "macro" && pts.length >= 2) {
+      const mid = pts[Math.floor(pts.length / 2)];
+      const label = isSkip ? "SKIP +" : kind === "concat" ? "CONCAT" : "";
+      if (label) {
+        ctx.font = `600 9px ${FONT_MONO}`;
+        const tw = ctx.measureText(label).width;
+        ctx.fillStyle = COLORS.paper;
+        ctx.fillRect(mid.x - tw * 0.5 - 3, mid.y - 7, tw + 6, 12);
+        ctx.fillStyle = isSkip ? COLORS.sage : COLORS.inkMuted;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(label, mid.x, mid.y - 1);
+      }
+    }
+
+    ctx.restore();
+  }
+
+  _drawNode(ctx, node, box, nodeState, stepKey, lod, isSelected, isHovered, camera, viewW, viewH) {
+    const accent = getAccentForNode(node);
+    const { x, y, w, h } = box;
+
+    // Paper box fill (leave subtle cutout if WebGL2 draws inside micro tile)
+    ctx.save();
+    ctx.fillStyle = isSelected ? COLORS.paperCell : COLORS.paperCell;
+    ctx.strokeStyle = isSelected ? COLORS.ochre : isHovered ? COLORS.ink : COLORS.ruleStrong;
+    ctx.lineWidth = isSelected ? 2.0 : isHovered ? 1.5 : 1.0;
+
+    ctx.fillRect(x, y, w, h);
+    ctx.strokeRect(x, y, w, h);
+
+    // Top accent drafting rule (2px flat stripe)
+    ctx.fillStyle = isSelected ? COLORS.ochre : accent;
+    ctx.fillRect(x, y, w, Math.max(2.5, lod === "macro" ? 4 : 2.5));
+
+    // Selection corner registration ticks
+    if (isSelected) {
+      const tk = 6;
+      ctx.strokeStyle = COLORS.ochre;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(x - 3, y + tk); ctx.lineTo(x - 3, y - 3); ctx.lineTo(x + tk, y - 3);
+      ctx.moveTo(x + w - tk, y - 3); ctx.lineTo(x + w + 3, y - 3); ctx.lineTo(x + w + 3, y + tk);
+      ctx.moveTo(x - 3, y + h - tk); ctx.lineTo(x - 3, y + h + 3); ctx.lineTo(x + tk, y + h + 3);
+      ctx.moveTo(x + w - tk, y + h + 3); ctx.lineTo(x + w + 3, y + h + 3); ctx.lineTo(x + w + 3, y + h - tk);
+      ctx.stroke();
+    }
+
+    if (lod === "macro") {
+      this._drawNodeMacro(ctx, node, box, nodeState, accent);
+    } else if (lod === "meso") {
+      this._drawNodeMeso(ctx, node, box, nodeState, stepKey);
+    } else {
+      this._drawNodeMicro(ctx, node, box, nodeState, stepKey, camera, viewW, viewH);
+    }
+
+    ctx.restore();
+  }
+
+  _drawNodeMacro(ctx, node, box, nodeState, accent) {
+    const { x, y, w, h } = box;
+    ctx.fillStyle = COLORS.ink;
+    ctx.font = `600 12px ${FONT_MONO}`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    const label = node.name || node.op_kind || node.id;
+    ctx.fillText(label.length > 16 ? `${label.slice(0, 15)}…` : label, x + w * 0.5, y + h * 0.44);
+
+    ctx.fillStyle = COLORS.inkMuted;
+    ctx.font = `500 10px ${FONT_MONO}`;
+    const sub = node.op_kind ? node.op_kind.toUpperCase() : "";
+    ctx.fillText(sub, x + w * 0.5, y + h * 0.72);
+
+    // Dead-ReLU dot warning at macro scale
+    const dead = nodeState?.dead_relu_pct;
+    if (Number.isFinite(dead) && dead > 25) {
+      ctx.fillStyle = COLORS.vermilion;
+      ctx.beginPath();
+      ctx.arc(x + w - 9, y + 10, 4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    void accent;
+  }
+
+  _drawNodeMeso(ctx, node, box, nodeState, stepKey) {
+    const { x, y, w, h } = box;
+    const pad = 7;
+
+    // Header row
+    ctx.fillStyle = COLORS.ink;
+    ctx.font = `600 10.5px ${FONT_MONO}`;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "top";
+    const title = node.name || node.id;
+    ctx.fillText(title.length > 18 ? `${title.slice(0, 17)}…` : title, x + pad, y + 6);
+
+    // Param count / op tag right-aligned
+    ctx.fillStyle = COLORS.inkFaint;
+    ctx.font = `500 9px ${FONT_MONO}`;
+    ctx.textAlign = "right";
+    const rightTag = node.params > 0 ? formatParamCount(node.params) : (node.op_kind || "").toUpperCase();
+    ctx.fillText(rightTag, x + w - pad, y + 7);
+
+    // Hairline divider under header
+    ctx.strokeStyle = COLORS.ruleFaint;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(x + pad, y + 20);
+    ctx.lineTo(x + w - pad, y + 20);
+    ctx.stroke();
+
+    // Shape callout
+    const outShape = node.output_shapes?.[0] ?? node.output_shape;
+    ctx.fillStyle = COLORS.inkMuted;
+    ctx.font = `500 9px ${FONT_MONO}`;
+    ctx.textAlign = "left";
+    if (outShape) {
+      ctx.fillText(formatShape(outShape), x + pad, y + 24);
+    }
+
+    // Dead-ReLU badge
+    const dead = nodeState?.dead_relu_pct;
+    if (Number.isFinite(dead) && (node.is_activation || dead > 0)) {
+      const bad = dead > 25;
+      const badgeText = `${dead.toFixed(0)}% dead`;
+      const bw = Math.min(w - pad * 2, ctx.measureText(badgeText).width + 8);
+      ctx.fillStyle = bad ? COLORS.vermilionSoft : COLORS.sageSoft;
+      ctx.fillRect(x + w - pad - bw, y + 22, bw, 12);
+      ctx.fillStyle = bad ? COLORS.vermilion : COLORS.sage;
+      ctx.textAlign = "right";
+      ctx.fillText(badgeText, x + w - pad - 4, y + 24);
+    }
+
+    // Inline mini histogram or kernel preview
+    const plotY = y + 38;
+    const plotH = Math.max(14, h - 46);
+    const plotW = w - pad * 2;
+    if (plotH >= 14 && plotW >= 32) {
+      const wHist = findBlob(nodeState, ["w_hist", "weight_hist"]);
+      const gHist = findBlob(nodeState, ["g_hist", "grad_hist"]);
+      const aHist = findBlob(nodeState, ["a_hist", "act_hist"]);
+      const wData = findBlob(nodeState, ["weight", "weight_sample", "w", "weights", "w_sample", "kernel"]);
+
+      if (wData && (node.is_conv || node.is_linear) && plotH >= 22) {
+        // Split well: mini kernel/weight preview on left, histogram on right
+        const thumbW = Math.min(plotW * 0.42, plotH * 1.4);
+        this._drawWeightPreview(ctx, `${node.id}:w:${stepKey}`, wData, x + pad, plotY, thumbW, plotH, "diverging");
+        const histX = x + pad + thumbW + 5;
+        const histW = plotW - thumbW - 5;
+        if (histW > 20) {
+          this._drawMiniHistogram(ctx, wHist?.data || gHist?.data || aHist?.data, histX, plotY, histW, plotH, wHist ? COLORS.slate : gHist ? COLORS.vermilion : COLORS.ochre);
+        }
+      } else if (aHist?.data || wHist?.data || gHist?.data) {
+        const chosen = aHist?.data ? [aHist.data, COLORS.ochre] : wHist?.data ? [wHist.data, COLORS.slate] : [gHist.data, COLORS.vermilion];
+        this._drawMiniHistogram(ctx, chosen[0], x + pad, plotY, plotW, plotH, chosen[1]);
+      } else {
+        // Clean baseline readout
+        ctx.strokeStyle = COLORS.rule;
+        ctx.strokeRect(x + pad, plotY, plotW, plotH);
+        ctx.fillStyle = COLORS.inkFaint;
+        ctx.font = `500 8.5px ${FONT_MONO}`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(node.op_kind || "layer", x + w * 0.5, plotY + plotH * 0.5);
+      }
+    }
+  }
+
+  _drawNodeMicro(ctx, node, box, nodeState, stepKey, camera, viewW, viewH) {
+    const { x, y, w, h } = box;
+    const pad = 6;
+
+    // Header
+    ctx.fillStyle = COLORS.ink;
+    ctx.font = `700 9.5px ${FONT_MONO}`;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "top";
+    ctx.fillText(node.name || node.id, x + pad, y + 5);
+
+    ctx.fillStyle = COLORS.inkMuted;
+    ctx.font = `500 8px ${FONT_MONO}`;
+    ctx.textAlign = "right";
+    const meta = [node.op_kind, node.params > 0 ? formatParamCount(node.params) : ""].filter(Boolean).join(" · ");
+    ctx.fillText(meta, x + w - pad, y + 6);
+
+    ctx.strokeStyle = COLORS.rule;
+    ctx.lineWidth = 0.75;
+    ctx.beginPath();
+    ctx.moveTo(x + pad, y + 17);
+    ctx.lineTo(x + w - pad, y + 17);
+    ctx.stroke();
+
+    // Exact numeric telemetry strip
+    const wL2 = nodeState?.w_stats?.l2;
+    const gL2 = nodeState?.g_stats?.l2;
+    const aMean = nodeState?.a_stats?.mean;
+    const dead = nodeState?.dead_relu_pct;
+
+    ctx.font = `500 7.5px ${FONT_MONO}`;
+    ctx.textAlign = "left";
+    let statX = x + pad;
+    const statY = y + 20;
+    if (Number.isFinite(wL2)) {
+      ctx.fillStyle = COLORS.slate;
+      ctx.fillText(`‖w‖${formatSci(wL2, 1)}`, statX, statY);
+      statX += 46;
+    }
+    if (Number.isFinite(gL2)) {
+      ctx.fillStyle = COLORS.vermilion;
+      ctx.fillText(`‖g‖${formatSci(gL2, 1)}`, statX, statY);
+      statX += 46;
+    }
+    if (Number.isFinite(dead)) {
+      ctx.fillStyle = dead > 25 ? COLORS.vermilion : COLORS.sage;
+      ctx.fillText(`d:${dead.toFixed(0)}%`, statX, statY);
+    } else if (Number.isFinite(aMean)) {
+      ctx.fillStyle = COLORS.ochre;
+      ctx.fillText(`μ:${formatSci(aMean, 1)}`, statX, statY);
+    }
+
+    // Main micro visual area: detailed weight heatmap / conv filter grid / act histogram
+    const bodyY = y + 31;
+    const bodyH = Math.max(18, h - 37);
+    const bodyW = w - pad * 2;
+    const wBlob = findBlob(nodeState, ["weight", "weight_sample", "w", "weights", "w_sample", "kernel"]);
+    const aBlob = findBlob(nodeState, ["act", "act_sample", "feature_maps", "fmaps", "a", "acts", "a_sample"]);
+    const wHist = findBlob(nodeState, ["w_hist", "weight_hist"]);
+    const aHist = findBlob(nodeState, ["a_hist", "act_hist"]);
+
+    if (wBlob) {
+      const dims = inferMatrixDims(wBlob.data.length, wBlob.shape);
+      // Try WebGL2 accelerated tile blit beneath the crisp Canvas2D frame
+      const tl = camera.worldToScreen(x + pad, bodyY);
+      const sw = bodyW * camera.zoom;
+      const sh = bodyH * camera.zoom;
+      let drewGl = false;
+      if (this.atlas?.gl) {
+        drewGl = this.atlas.drawGlTile(
+          `${node.id}:micro-w:${stepKey}`,
+          wBlob.data,
+          dims.rows,
+          dims.cols,
+          tl.x,
+          tl.y,
+          sw,
+          sh,
+          viewW,
+          viewH,
+          "diverging"
+        );
+      }
+      if (drewGl) {
+        // Punch through paper fill so WebGL2 tile shows through cleanly
+        ctx.clearRect(x + pad, bodyY, bodyW, bodyH);
+      } else {
+        this._drawWeightPreview(ctx, `${node.id}:micro-w:${stepKey}`, wBlob, x + pad, bodyY, bodyW, bodyH, "diverging");
+      }
+      ctx.strokeStyle = COLORS.ruleStrong;
+      ctx.lineWidth = 0.75;
+      ctx.strokeRect(x + pad, bodyY, bodyW, bodyH);
+    } else if (aBlob) {
+      this._drawWeightPreview(ctx, `${node.id}:micro-a:${stepKey}`, aBlob, x + pad, bodyY, bodyW, bodyH, "sequential");
+      ctx.strokeStyle = COLORS.ruleStrong;
+      ctx.lineWidth = 0.75;
+      ctx.strokeRect(x + pad, bodyY, bodyW, bodyH);
+    } else if (aHist?.data || wHist?.data) {
+      this._drawMiniHistogram(
+        ctx,
+        aHist?.data || wHist?.data,
+        x + pad,
+        bodyY,
+        bodyW,
+        bodyH,
+        aHist?.data ? COLORS.ochre : COLORS.slate
+      );
+    } else {
+      ctx.fillStyle = COLORS.paper;
+      ctx.fillRect(x + pad, bodyY, bodyW, bodyH);
+      ctx.strokeStyle = COLORS.rule;
+      ctx.strokeRect(x + pad, bodyY, bodyW, bodyH);
+      ctx.fillStyle = COLORS.inkFaint;
+      ctx.font = `500 8px ${FONT_MONO}`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(formatShape(node.output_shapes?.[0]), x + w * 0.5, bodyY + bodyH * 0.5);
+    }
+  }
+
+  _drawWeightPreview(ctx, cacheKey, blob, x, y, w, h, palette) {
+    const dims = inferMatrixDims(blob.data.length, blob.shape);
+    const tile = this.atlas.getTileCanvas(cacheKey, blob.data, dims.rows, dims.cols, palette);
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(tile, x, y, w, h);
+    ctx.strokeStyle = COLORS.rule;
+    ctx.lineWidth = 0.75;
+    ctx.strokeRect(x, y, w, h);
+    ctx.restore();
+  }
+
+  _drawMiniHistogram(ctx, bins, x, y, w, h, color) {
+    if (!bins || bins.length === 0) return;
+    let maxCount = 1;
+    for (let i = 0; i < bins.length; i++) {
+      if (bins[i] > maxCount) maxCount = bins[i];
+    }
+
+    ctx.save();
+    ctx.fillStyle = COLORS.paper;
+    ctx.fillRect(x, y, w, h);
+    ctx.strokeStyle = COLORS.rule;
+    ctx.lineWidth = 0.75;
+    ctx.strokeRect(x, y, w, h);
+
+    const n = bins.length;
+    const barW = Math.max(1, (w - 2) / n);
+    ctx.fillStyle = color;
+    for (let i = 0; i < n; i++) {
+      const ratio = bins[i] / maxCount;
+      if (ratio <= 0) continue;
+      const bh = Math.max(1, ratio * (h - 3));
+      ctx.fillRect(x + 1 + i * barW, y + h - 1 - bh, Math.max(0.75, barW - 0.25), bh);
+    }
+    ctx.restore();
+  }
+
+  _drawCrosshair(ctx, sx, sy, width, height) {
+    ctx.save();
+    ctx.strokeStyle = "rgba(28, 27, 24, 0.14)";
+    ctx.lineWidth = 1;
+    ctx.setLineDash([3, 4]);
+    ctx.beginPath();
+    ctx.moveTo(Math.round(sx) + 0.5, 0);
+    ctx.lineTo(Math.round(sx) + 0.5, height);
+    ctx.moveTo(0, Math.round(sy) + 0.5);
+    ctx.lineTo(width, Math.round(sy) + 0.5);
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
+function inferMatrixDims(len, shape) {
+  if (Array.isArray(shape) && shape.length >= 2) {
+    const last = Math.max(1, shape[shape.length - 1]);
+    const prev = Math.max(1, shape[shape.length - 2]);
+    if (shape.length === 2 && last * prev === len) {
+      // Cap extreme aspect ratios for preview tiles
+      if (last <= 256 && prev <= 256) return { rows: prev, cols: last };
+    }
+    if (shape.length === 3) {
+      // Spatial feature maps [C, H, W] -> tile into near-square grid
+      const c = Math.max(1, shape[0]);
+      const fh = Math.max(1, shape[1]);
+      const fw = Math.max(1, shape[2]);
+      if (c * fh * fw === len) {
+        const gridCols = Math.ceil(Math.sqrt(c));
+        const gridRows = Math.ceil(c / gridCols);
+        return { rows: Math.max(1, gridRows * fh), cols: Math.max(1, gridCols * fw) };
+      }
+    }
+    if (shape.length === 4) {
+      // Conv kernel [out, in, kh, kw] -> tile filters into near-square grid
+      const kh = shape[2];
+      const kw = shape[3];
+      const count = Math.max(1, Math.floor(len / (kh * kw)));
+      const gridCols = Math.ceil(Math.sqrt(count));
+      const gridRows = Math.ceil(count / gridCols);
+      return { rows: Math.max(1, gridRows * kh), cols: Math.max(1, gridCols * kw) };
+    }
+  }
+  const cols = Math.max(1, Math.min(64, Math.ceil(Math.sqrt(len))));
+  const rows = Math.max(1, Math.min(64, Math.ceil(len / cols)));
+  return { rows, cols };
+}

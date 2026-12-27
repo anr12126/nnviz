@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.mypy_cache/
+.venv/
+venv/
+
+# Recordings (generated locally by scripts/generate_demos.py or training runs)
+runs/*.nnviz
+runs/*.tmp
+runs/*.part
+!runs/.gitkeep
+
+# macOS / editors
+.DS_Store
+.vscode/
+.idea/
+*.swp

@@ -1,0 +1,477 @@
+/**
+ * nnviz Web Application Controller.
+ * Zero-build pure ES modules integrating REST/WS transport, hybrid WebGL2/Canvas2D
+ * DAG renderer, and all 5 UI panels.
+ */
+import { NnvizTransport } from "./transport.js";
+import { GraphRenderer } from "./canvas/renderer.js";
+import { createTimelinePanel } from "./panels/timeline.js";
+import { createInspectorPanel } from "./panels/inspector.js";
+import { createFeatureFilmPanel } from "./panels/feature_film.js";
+import { createOptimizerPanel } from "./panels/optimizer.js";
+import { createProbePanel } from "./panels/probe.js";
+
+const state = {
+  runs: [],
+  runId: null,
+  meta: null,
+  timeline: [],
+  currentStepIdx: 0,
+  stepData: null,
+  selectedNodeId: null,
+  activeView: "graph", // graph | features | optimizer | probe
+  flowMode: "both",
+  inspectorOpen: true,
+  isPlaying: false,
+  playSpeed: 1,
+  isLive: false,
+  liveLock: true,
+  _playTimer: null,
+  _toastTimer: null,
+};
+
+// DOM references
+const els = {
+  runSelect: document.getElementById("run-select"),
+  statusPill: document.getElementById("status-pill"),
+  statusText: document.getElementById("status-text"),
+  tabBtns: Array.from(document.querySelectorAll(".tab-btn")),
+  flowBtns: Array.from(document.querySelectorAll("#flow-controls .seg-btn")),
+  flowControls: document.getElementById("flow-controls"),
+  zoomControls: document.getElementById("zoom-controls"),
+  zoomIn: document.getElementById("btn-zoom-in"),
+  zoomOut: document.getElementById("btn-zoom-out"),
+  zoomFit: document.getElementById("btn-zoom-fit"),
+  zoomReadout: document.getElementById("zoom-readout"),
+  btnInspector: document.getElementById("btn-toggle-inspector"),
+  inspectorDrawer: document.getElementById("inspector-drawer"),
+  canvasStack: document.getElementById("canvas-stack"),
+  glCanvas: document.getElementById("gl-canvas"),
+  dagCanvas: document.getElementById("dag-canvas"),
+  tooltip: document.getElementById("dag-tooltip"),
+  canvasEmpty: document.getElementById("canvas-empty"),
+  hudModel: document.getElementById("hud-model"),
+  hudLod: document.getElementById("hud-lod"),
+  hudRenderMode: document.getElementById("hud-render-mode"),
+  toast: document.getElementById("toast-banner"),
+  views: {
+    graph: document.getElementById("view-graph"),
+    features: document.getElementById("view-features"),
+    optimizer: document.getElementById("view-optimizer"),
+    probe: document.getElementById("view-probe"),
+  },
+};
+
+function showToast(message, durationMs = 3800) {
+  els.toast.textContent = message;
+  els.toast.classList.add("is-visible");
+  clearTimeout(state._toastTimer);
+  state._toastTimer = setTimeout(() => {
+    els.toast.classList.remove("is-visible");
+  }, durationMs);
+}
+
+function setStatus(label, kind = "idle") {
+  els.statusText.textContent = label;
+  els.statusPill.classList.remove("is-live", "is-error", "is-offline");
+  if (kind === "live") els.statusPill.classList.add("is-live");
+  else if (kind === "error") els.statusPill.classList.add("is-error");
+  else if (kind === "offline") els.statusPill.classList.add("is-offline");
+}
+
+function findNodeIr(nodeId) {
+  if (!nodeId || !state.meta?.graph?.nodes) return null;
+  return state.meta.graph.nodes.find((n) => n.id === nodeId) || null;
+}
+
+function getTimelineSteps() {
+  return state.timeline.map((t) => Number(t.step ?? t.step_index ?? 0));
+}
+
+function updateInspector() {
+  const nodeIr = findNodeIr(state.selectedNodeId);
+  const nodeState = nodeIr ? state.stepData?.nodes?.[nodeIr.id] || null : null;
+  inspectorPanel.update(nodeIr, nodeState, state.stepData);
+}
+
+function updateActiveViewPanels() {
+  if (state.activeView === "features") {
+    featureFilmPanel.update(state.meta, state.stepData, state.selectedNodeId);
+  } else if (state.activeView === "optimizer") {
+    optimizerPanel.update(state.meta, state.stepData, state.timeline);
+  } else if (state.activeView === "probe") {
+    probePanel.setStepInfo(state.currentStepIdx, state.stepData?.epoch ?? 0);
+    probePanel.setRunAvailable(Boolean(state.runId));
+  }
+}
+
+function selectNode(nodeId) {
+  state.selectedNodeId = nodeId;
+  renderer.setSelectedNode(nodeId);
+  updateInspector();
+  if (nodeId && !state.inspectorOpen) {
+    setInspectorOpen(true);
+  }
+  if (state.activeView === "features") {
+    featureFilmPanel.update(state.meta, state.stepData, state.selectedNodeId);
+  }
+}
+
+function setInspectorOpen(open) {
+  state.inspectorOpen = Boolean(open);
+  els.inspectorDrawer.classList.toggle("is-collapsed", !state.inspectorOpen);
+  els.btnInspector.classList.toggle("is-active", state.inspectorOpen);
+  els.btnInspector.setAttribute("aria-pressed", String(state.inspectorOpen));
+  // Resize canvas after layout transition
+  requestAnimationFrame(() => renderer.resize());
+}
+
+function setActiveView(view) {
+  if (!els.views[view]) return;
+  state.activeView = view;
+
+  for (const btn of els.tabBtns) {
+    const active = btn.dataset.view === view;
+    btn.classList.toggle("is-active", active);
+    btn.setAttribute("aria-selected", String(active));
+  }
+
+  for (const [key, pane] of Object.entries(els.views)) {
+    pane.classList.toggle("is-active", key === view);
+  }
+
+  const isGraph = view === "graph";
+  els.flowControls.style.display = isGraph ? "" : "none";
+  els.zoomControls.style.display = isGraph ? "" : "none";
+  renderer.setActive(isGraph);
+
+  updateActiveViewPanels();
+}
+
+function stopPlayback() {
+  state.isPlaying = false;
+  clearInterval(state._playTimer);
+  state._playTimer = null;
+  timelinePanel.setPlaying(false);
+}
+
+function startPlayback() {
+  const steps = getTimelineSteps();
+  if (steps.length <= 1) return;
+  state.isPlaying = true;
+  timelinePanel.setPlaying(true);
+
+  const intervalMs = Math.max(80, Math.round(520 / state.playSpeed));
+  clearInterval(state._playTimer);
+  state._playTimer = setInterval(() => {
+    const list = getTimelineSteps();
+    if (list.length === 0) return stopPlayback();
+    const pos = list.indexOf(state.currentStepIdx);
+    const nextPos = pos >= 0 && pos < list.length - 1 ? pos + 1 : 0;
+    loadStep(list[nextPos]);
+  }, intervalMs);
+}
+
+function togglePlayback() {
+  if (state.isPlaying) stopPlayback();
+  else startPlayback();
+}
+
+function stepRelative(delta) {
+  const list = getTimelineSteps();
+  if (list.length === 0) return;
+  const pos = list.indexOf(state.currentStepIdx);
+  const targetPos = pos < 0 ? 0 : Math.max(0, Math.min(list.length - 1, pos + delta));
+  loadStep(list[targetPos]);
+}
+
+// ── Instantiate Core Components ───────────────────────────────────────────────
+
+const renderer = new GraphRenderer({
+  container: els.canvasStack,
+  glCanvas: els.glCanvas,
+  dagCanvas: els.dagCanvas,
+  tooltipEl: els.tooltip,
+  onSelectNode: (nodeId) => selectNode(nodeId),
+  onCameraChange: ({ zoom, lod }) => {
+    els.zoomReadout.textContent = `${Math.round(zoom * 100)}%`;
+    els.hudLod.innerHTML = `LOD <strong>${lod.toUpperCase()}</strong>`;
+  },
+  onRenderMode: (mode) => {
+    els.hudRenderMode.textContent = mode;
+  },
+});
+
+const timelinePanel = createTimelinePanel(document.getElementById("panel-timeline"), {
+  onStepChange: (stepIdx) => {
+    stopPlayback();
+    loadStep(stepIdx);
+  },
+  onPlayToggle: () => togglePlayback(),
+  onSpeedChange: (speed) => {
+    state.playSpeed = Number(speed) || 1;
+    if (state.isPlaying) {
+      stopPlayback();
+      startPlayback();
+    }
+  },
+  onLiveLockChange: (locked) => {
+    state.liveLock = Boolean(locked);
+  },
+});
+
+const inspectorPanel = createInspectorPanel(document.getElementById("panel-inspector"), {
+  onJumpToProbe: () => setActiveView("probe"),
+});
+
+const featureFilmPanel = createFeatureFilmPanel(document.getElementById("panel-features"), {
+  onSelectNode: (nodeId) => selectNode(nodeId),
+});
+
+const optimizerPanel = createOptimizerPanel(document.getElementById("panel-optimizer"), {
+  onSelectNode: (nodeId) => {
+    selectNode(nodeId);
+    setActiveView("graph");
+    requestAnimationFrame(() => renderer.fitSelectedNode());
+  },
+});
+
+const probePanel = createProbePanel(document.getElementById("panel-probe"), {
+  onProbe: async ({ pixels, target_class }) => {
+    if (!state.runId) {
+      showToast("No active run available to probe.");
+      return;
+    }
+    try {
+      const result = await transport.probeStep(state.runId, state.currentStepIdx, {
+        pixels,
+        target_class: target_class ?? null,
+      });
+      probePanel.updateResult(result);
+    } catch (err) {
+      showToast(err.message || "Probe request failed.");
+      probePanel.updateResult({ error: err.message || "Probe unavailable" });
+    }
+  },
+});
+
+// ── Transport & Data Loading ──────────────────────────────────────────────────
+
+const transport = new NnvizTransport({
+  onWsStatus: (wsStatus) => {
+    if (wsStatus === "connected") {
+      if (state.isLive) setStatus("LIVE", "live");
+      else setStatus("READY", "idle");
+    } else if (wsStatus === "error") {
+      if (state.isLive) setStatus("WS ERR", "error");
+    } else if (wsStatus === "closed" && state.isLive) {
+      setStatus("RECONNECT", "offline");
+    }
+  },
+  onWsMeta: (meta) => {
+    state.isLive = true;
+    state.meta = meta;
+    state.timeline = Array.isArray(meta.timeline) ? [...meta.timeline] : [];
+    setStatus("LIVE", "live");
+    applyMeta(meta);
+    timelinePanel.setLive(true);
+  },
+  onWsStep: (stepData) => {
+    state.isLive = true;
+    setStatus("LIVE", "live");
+    timelinePanel.setLive(true);
+
+    // Append summary point to timeline if not already present
+    const stepNum = stepData.step;
+    const summary = {
+      step: stepNum,
+      epoch: stepData.epoch,
+      loss: stepData.loss,
+      train_acc: stepData.train_acc,
+      val_acc: stepData.val_acc,
+      lr: stepData.lr,
+    };
+    const existingIdx = state.timeline.findIndex((t) => Number(t.step ?? t.step_index) === stepNum);
+    if (existingIdx >= 0) state.timeline[existingIdx] = summary;
+    else state.timeline.push(summary);
+
+    if (state.meta) {
+      state.meta.timeline = state.timeline;
+      timelinePanel.updateMeta(state.meta);
+    }
+
+    if (state.liveLock) {
+      applyStepData(stepNum, stepData);
+    }
+  },
+});
+
+function applyMeta(meta) {
+  const modelName = meta.model_name || meta.run_name || "MODEL";
+  const params = meta.total_params ?? meta.graph?.total_params;
+  els.hudModel.innerHTML = `${modelName}${params ? ` · <strong>${params.toLocaleString()}</strong> params` : ""}`;
+  els.canvasEmpty.classList.toggle("is-hidden", Boolean(meta.graph?.nodes?.length));
+
+  renderer.setGraph(meta.graph || null, { fit: true });
+  timelinePanel.updateMeta(meta);
+  probePanel.setRunAvailable(Boolean(state.runId));
+
+  // Pre-select first parameterized layer if none selected
+  if (!state.selectedNodeId && meta.graph?.nodes?.length) {
+    const firstParam = meta.graph.nodes.find((n) => n.params > 0) || meta.graph.nodes[0];
+    state.selectedNodeId = firstParam.id;
+    renderer.setSelectedNode(firstParam.id);
+  }
+  updateInspector();
+  updateActiveViewPanels();
+}
+
+function applyStepData(stepIdx, stepData) {
+  state.currentStepIdx = stepIdx;
+  state.stepData = stepData;
+  renderer.setStepData(stepData);
+  timelinePanel.updateStep(stepIdx, stepData, state.meta);
+  updateInspector();
+  updateActiveViewPanels();
+}
+
+async function loadStep(stepIdx) {
+  if (!state.runId) return;
+  try {
+    const stepData = await transport.getStep(state.runId, stepIdx);
+    applyStepData(stepIdx, stepData);
+  } catch (err) {
+    showToast(`Failed to load step ${stepIdx}: ${err.message}`);
+  }
+}
+
+async function selectRun(runId) {
+  if (!runId) return;
+  stopPlayback();
+  state.runId = runId;
+  state.selectedNodeId = null;
+  state.stepData = null;
+  els.runSelect.value = runId;
+  transport.clearCache();
+
+  try {
+    const meta = await transport.getRunMeta(runId);
+    state.meta = meta;
+    state.timeline = Array.isArray(meta.timeline) ? [...meta.timeline] : [];
+    state.isLive = false;
+    timelinePanel.setLive(false);
+    setStatus("READY", "idle");
+    applyMeta(meta);
+
+    const steps = getTimelineSteps();
+    if (steps.length > 0) {
+      await loadStep(steps[steps.length - 1]);
+    }
+  } catch (err) {
+    showToast(`Could not load run: ${err.message}`);
+    setStatus("ERROR", "error");
+  }
+}
+
+function populateRunSelect(runs) {
+  els.runSelect.innerHTML = "";
+  if (runs.length === 0) {
+    const opt = document.createElement("option");
+    opt.value = "";
+    opt.textContent = "No runs found";
+    els.runSelect.appendChild(opt);
+    return;
+  }
+  for (const r of runs) {
+    const opt = document.createElement("option");
+    opt.value = r.id;
+    const steps = r.step_count ? ` (${r.step_count} steps)` : "";
+    opt.textContent = `${r.name || r.model_name || r.id}${steps}`;
+    els.runSelect.appendChild(opt);
+  }
+}
+
+// ── UI Event Wiring ───────────────────────────────────────────────────────────
+
+els.runSelect.addEventListener("change", (evt) => {
+  selectRun(evt.target.value);
+});
+
+for (const btn of els.tabBtns) {
+  btn.addEventListener("click", () => setActiveView(btn.dataset.view));
+}
+
+for (const btn of els.flowBtns) {
+  btn.addEventListener("click", () => {
+    const mode = btn.dataset.flow;
+    state.flowMode = mode;
+    renderer.setFlowMode(mode);
+    for (const b of els.flowBtns) {
+      b.classList.toggle("is-active", b === btn);
+    }
+  });
+}
+
+els.zoomIn.addEventListener("click", () => renderer.zoomStep(1.25));
+els.zoomOut.addEventListener("click", () => renderer.zoomStep(0.8));
+els.zoomFit.addEventListener("click", () => renderer.fitGraph(false));
+els.btnInspector.addEventListener("click", () => setInspectorOpen(!state.inspectorOpen));
+
+// Global keyboard shortcuts
+window.addEventListener("keydown", (evt) => {
+  const tag = evt.target?.tagName?.toLowerCase();
+  if (tag === "input" || tag === "textarea" || tag === "select") return;
+
+  if (evt.code === "Space") {
+    evt.preventDefault();
+    togglePlayback();
+  } else if (evt.key === "ArrowLeft") {
+    evt.preventDefault();
+    stepRelative(-1);
+  } else if (evt.key === "ArrowRight") {
+    evt.preventDefault();
+    stepRelative(1);
+  } else if (evt.key === "r" || evt.key === "R") {
+    renderer.fitGraph(false);
+  } else if (evt.key === "f" || evt.key === "F") {
+    renderer.fitSelectedNode();
+  } else if (evt.key === "i" || evt.key === "I") {
+    setInspectorOpen(!state.inspectorOpen);
+  } else if (evt.key === "1") {
+    setActiveView("graph");
+  } else if (evt.key === "2") {
+    setActiveView("features");
+  } else if (evt.key === "3") {
+    setActiveView("optimizer");
+  } else if (evt.key === "4") {
+    setActiveView("probe");
+  } else if (evt.key === "+" || evt.key === "=") {
+    renderer.zoomStep(1.2);
+  } else if (evt.key === "-") {
+    renderer.zoomStep(0.83);
+  }
+});
+
+// ── Boot ──────────────────────────────────────────────────────────────────────
+
+async function boot() {
+  inspectorPanel.update(null, null, null);
+  timelinePanel.updateMeta({ timeline: [] });
+
+  try {
+    const runs = await transport.listRuns();
+    state.runs = runs;
+    populateRunSelect(runs);
+    if (runs.length > 0) {
+      await selectRun(runs[0].id);
+    } else {
+      setStatus("NO RUNS", "offline");
+    }
+  } catch {
+    setStatus("OFFLINE", "offline");
+  }
+
+  transport.connectLive();
+}
+
+boot();

@@ -1,0 +1,375 @@
+"""Application state, run discovery, static resolution, and probe dispatch."""
+
+from __future__ import annotations
+
+import base64
+import io
+import json
+import mimetypes
+import re
+import urllib.parse
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+import numpy as np
+
+from nnviz.server.ws import WSHub
+
+DEFAULT_WEB_DIR = Path(__file__).resolve().parent.parent / "web"
+
+MIME_TYPES: dict[str, str] = {
+    ".html": "text/html; charset=utf-8",
+    ".htm": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".mjs": "application/javascript; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".ico": "image/x-icon",
+    ".json": "application/json; charset=utf-8",
+    ".woff": "font/woff",
+    ".woff2": "font/woff2",
+    ".wasm": "application/wasm",
+    ".txt": "text/plain; charset=utf-8",
+    ".nnviz": "application/octet-stream",
+}
+
+
+def guess_mime(path: Path) -> str:
+    ext = path.suffix.lower()
+    if ext in MIME_TYPES:
+        return MIME_TYPES[ext]
+    guessed, _ = mimetypes.guess_type(str(path))
+    return guessed or "application/octet-stream"
+
+
+def _slugify_run_id(text: str) -> str:
+    slug = re.sub(r"[^a-zA-Z0-9._-]+", "-", text.strip()).strip("-")
+    return slug or "run"
+
+
+def _decode_image_to_28x28(body: dict[str, Any]) -> np.ndarray:
+    """Parse ``pixels`` (28x28 floats 0..1) or base64 image into a (28, 28) float32 array."""
+    if "pixels" in body and body["pixels"] is not None:
+        arr = np.asarray(body["pixels"], dtype=np.float32)
+        if arr.ndim == 1 and arr.size == 784:
+            arr = arr.reshape(28, 28)
+        elif arr.ndim == 2 and arr.shape == (28, 28):
+            pass
+        elif arr.ndim == 3 and arr.shape[-2:] == (28, 28):
+            arr = arr[0]
+        else:
+            raise ValueError(f"Expected 28x28 pixels array, got shape {arr.shape}")
+        if arr.max() > 1.5:
+            arr = arr / 255.0
+        return np.clip(arr, 0.0, 1.0)
+
+    b64_val = body.get("image") or body.get("image_b64") or body.get("data_url")
+    if b64_val and isinstance(b64_val, str):
+        if "," in b64_val and b64_val.strip().startswith("data:"):
+            b64_val = b64_val.split(",", 1)[1]
+        raw = base64.b64decode(b64_val)
+        try:
+            from PIL import Image  # type: ignore
+        except ImportError as exc:
+            raise ValueError("Pillow is required to decode base64 image probes") from exc
+        img = Image.open(io.BytesIO(raw)).convert("L").resize((28, 28))
+        arr = np.asarray(img, dtype=np.float32) / 255.0
+        return np.clip(arr, 0.0, 1.0)
+
+    raise ValueError("Request JSON must include 'pixels' (28x28 floats) or 'image' (base64)")
+
+
+class NNVizApp:
+    """Stateful backend backing the HTTP API and live WebSocket hub."""
+
+    def __init__(
+        self,
+        paths: Optional[list[Path | str]] = None,
+        *,
+        web_dir: Optional[Path | str] = None,
+        ws_hub: Optional[WSHub] = None,
+        model_registry: Optional[dict[str, Callable[[], Any]]] = None,
+    ) -> None:
+        self.web_dir: Path = Path(web_dir).resolve() if web_dir else DEFAULT_WEB_DIR.resolve()
+        self.ws_hub: WSHub = ws_hub if ws_hub is not None else WSHub()
+        self.model_registry: dict[str, Callable[[], Any]] = dict(model_registry or {})
+
+        self._run_dirs: list[Path] = []
+        self._explicit_files: list[Path] = []
+        self._reader_cache: dict[str, tuple[float, int, Any]] = {}
+
+        if paths:
+            for p in paths:
+                self.add_path(p)
+        else:
+            default_runs = Path.cwd() / "runs"
+            if default_runs.is_dir():
+                self._run_dirs.append(default_runs.resolve())
+
+    def add_path(self, path: Path | str) -> None:
+        """Add either a `.nnviz` file or a directory to scan for `.nnviz` files."""
+        p = Path(path).resolve()
+        if p.is_file():
+            if p not in self._explicit_files:
+                self._explicit_files.append(p)
+        elif p.is_dir():
+            if p not in self._run_dirs:
+                self._run_dirs.append(p)
+
+    def register_model_builder(self, key: str, builder: Callable[[], Any]) -> None:
+        """Register a zero-arg callable returning an uninitialized model for probing."""
+        self.model_registry[key] = builder
+
+    def _collect_run_files(self) -> list[tuple[str, Path]]:
+        """Collect all unique `.nnviz` files paired with stable URL-safe IDs."""
+        seen_paths: set[Path] = set()
+        raw_files: list[Path] = []
+
+        for f in self._explicit_files:
+            if f.is_file() and f not in seen_paths:
+                seen_paths.add(f)
+                raw_files.append(f)
+
+        for d in self._run_dirs:
+            if not d.is_dir():
+                continue
+            for f in sorted(d.glob("*.nnviz")):
+                rf = f.resolve()
+                if rf.is_file() and rf not in seen_paths:
+                    seen_paths.add(rf)
+                    raw_files.append(rf)
+
+        used_ids: dict[str, int] = {}
+        result: list[tuple[str, Path]] = []
+        for f in raw_files:
+            base_id = _slugify_run_id(f.stem)
+            if base_id in used_ids:
+                used_ids[base_id] += 1
+                run_id = f"{base_id}-{used_ids[base_id]}"
+            else:
+                used_ids[base_id] = 1
+                run_id = base_id
+            result.append((run_id, f))
+        return result
+
+    def resolve_run_path(self, run_id: str) -> Optional[Path]:
+        for rid, path in self._collect_run_files():
+            if rid == run_id:
+                return path
+        return None
+
+    def get_reader(self, run_id: str) -> Optional[Any]:
+        path = self.resolve_run_path(run_id)
+        if path is None or not path.is_file():
+            return None
+
+        stat = path.stat()
+        cached = self._reader_cache.get(run_id)
+        if cached is not None:
+            cached_mtime, cached_size, reader = cached
+            if cached_mtime == stat.st_mtime and cached_size == stat.st_size:
+                return reader
+            try:
+                reader.close()
+            except Exception:
+                pass
+
+        from nnviz.storage.reader import RunReader
+
+        reader = RunReader(path)
+        self._reader_cache[run_id] = (stat.st_mtime, stat.st_size, reader)
+        return reader
+
+    def close_readers(self) -> None:
+        for _, _, reader in self._reader_cache.values():
+            try:
+                reader.close()
+            except Exception:
+                pass
+        self._reader_cache.clear()
+
+    def list_runs(self) -> list[dict[str, Any]]:
+        runs: list[dict[str, Any]] = []
+        for run_id, path in self._collect_run_files():
+            stat = path.stat()
+            entry: dict[str, Any] = {
+                "id": run_id,
+                "name": path.stem,
+                "path": str(path),
+                "size_bytes": stat.st_size,
+                "step_count": 0,
+                "model_name": path.stem,
+                "created_at": "",
+            }
+            try:
+                reader = self.get_reader(run_id)
+                if reader is not None:
+                    meta = reader.meta or {}
+                    entry["name"] = meta.get("run_name") or path.stem
+                    entry["model_name"] = meta.get("model_name") or path.stem
+                    entry["created_at"] = meta.get("created_at") or ""
+                    index = getattr(reader, "index", None)
+                    entry["step_count"] = len(index) if index is not None else 0
+            except Exception:
+                # Don't fail the listing if a single file is corrupt or being initialized.
+                pass
+            runs.append(entry)
+        return runs
+
+    def get_run_meta(self, run_id: str) -> Optional[dict[str, Any]]:
+        reader = self.get_reader(run_id)
+        if reader is None:
+            return None
+        meta = dict(reader.meta or {})
+        meta["id"] = run_id
+        try:
+            meta["timeline"] = reader.timeline()
+        except Exception:
+            meta["timeline"] = []
+        return meta
+
+    def get_step_bytes(self, run_id: str, step: int) -> Optional[bytes]:
+        reader = self.get_reader(run_id)
+        if reader is None:
+            return None
+        try:
+            return reader.read_step_bytes(step)
+        except (KeyError, IndexError, ValueError):
+            return None
+
+    def _find_model_builder(self, run_id: str, meta: dict[str, Any]) -> Optional[Callable[[], Any]]:
+        candidates = [
+            run_id,
+            str(meta.get("run_name", "")),
+            str(meta.get("model_name", "")),
+        ]
+        for key in candidates:
+            if key and key in self.model_registry:
+                return self.model_registry[key]
+        return None
+
+    def run_probe(self, run_id: str, step: int, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        reader = self.get_reader(run_id)
+        if reader is None:
+            return 404, {"error": "not_found", "message": f"Run '{run_id}' not found"}
+
+        meta = reader.meta or {}
+        builder = self._find_model_builder(run_id, meta)
+        if builder is None:
+            return 501, {
+                "error": "probe_unavailable",
+                "message": (
+                    f"No model builder registered for run '{run_id}' "
+                    f"(model='{meta.get('model_name', '')}'). "
+                    "Register a model builder to enable live probing."
+                ),
+            }
+
+        try:
+            img_2d = _decode_image_to_28x28(body)
+        except ValueError as exc:
+            return 400, {"error": "bad_request", "message": str(exc)}
+
+        target_class = body.get("target_class", None)
+        if target_class is not None:
+            try:
+                target_class = int(target_class)
+            except (TypeError, ValueError):
+                return 400, {"error": "bad_request", "message": "target_class must be an integer or null"}
+
+        import torch
+        from nnviz.storage.probe import probe_step
+
+        input_tensor = torch.from_numpy(img_2d).unsqueeze(0).unsqueeze(0)  # (1, 1, 28, 28)
+
+        try:
+            res = probe_step(reader, builder, step, input_tensor, target_class=target_class)
+        except KeyError:
+            return 404, {"error": "not_found", "message": f"Step {step} not found in run '{run_id}'"}
+        except Exception as exc:
+            return 500, {"error": "probe_failed", "message": str(exc)}
+
+        return 200, _normalize_probe_result(res)
+
+    def resolve_static_path(self, raw_url_path: str) -> tuple[int, Optional[Path]]:
+        """Safely map a URL path to a file inside ``self.web_dir``.
+
+        Returns ``(status_code, path_or_none)``. Status is 200 on success,
+        403 on path traversal attempts, or 404 if the file does not exist.
+        """
+        # Reject null bytes and raw traversal sequences before and after decoding.
+        decoded = urllib.parse.unquote(raw_url_path)
+        for candidate in (raw_url_path, decoded):
+            if "\x00" in candidate:
+                return 403, None
+            parts = candidate.replace("\\", "/").split("/")
+            if ".." in parts:
+                return 403, None
+
+        rel = decoded.lstrip("/")
+        if not rel:
+            rel = "index.html"
+
+        try:
+            target = (self.web_dir / rel).resolve()
+            target.relative_to(self.web_dir)
+        except (ValueError, OSError):
+            return 403, None
+
+        if target.is_dir():
+            index_file = target / "index.html"
+            if index_file.is_file():
+                return 200, index_file
+            return 404, None
+
+        if not target.is_file():
+            return 404, None
+
+        return 200, target
+
+
+def _to_jsonable(val: Any) -> Any:
+    if isinstance(val, np.ndarray):
+        return val.tolist()
+    if isinstance(val, (np.floating,)):
+        return float(val)
+    if isinstance(val, (np.integer,)):
+        return int(val)
+    if isinstance(val, dict):
+        return {str(k): _to_jsonable(v) for k, v in val.items()}
+    if isinstance(val, (list, tuple)):
+        return [_to_jsonable(v) for v in val]
+    return val
+
+
+def _normalize_probe_result(res: dict[str, Any]) -> dict[str, Any]:
+    probs_raw = res.get("probs", [])
+    probs = [float(p) for p in (_to_jsonable(probs_raw) or [])]
+    if probs and "prediction" not in res:
+        prediction = int(np.argmax(probs))
+        confidence = float(probs[prediction])
+    else:
+        prediction = int(res.get("prediction", 0))
+        confidence = float(res.get("confidence", probs[prediction] if probs and prediction < len(probs) else 0.0))
+
+    grad_cam = res.get("grad_cam")
+    if grad_cam is None:
+        grad_cam = res.get("heatmap")
+
+    feature_maps = res.get("feature_maps", {})
+    return {
+        "probs": probs,
+        "prediction": prediction,
+        "confidence": confidence,
+        "grad_cam": _to_jsonable(grad_cam),
+        "feature_maps": _to_jsonable(feature_maps),
+    }
+
+
+def json_bytes(data: Any) -> bytes:
+    return json.dumps(data, separators=(",", ":")).encode("utf-8")

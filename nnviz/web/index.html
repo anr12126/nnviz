@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>nnviz — Neural Network Drafting Bench</title>
+  <link rel="stylesheet" href="./css/tokens.css" />
+  <link rel="stylesheet" href="./css/layout.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Drafting Header Bar -->
+    <header class="app-header">
+      <div class="header-left">
+        <div class="brand" title="nnviz — Neural Network Visualizer">
+          <span class="brand-mark">nnviz</span>
+          <span class="brand-sub">drafting bench</span>
+        </div>
+
+        <div class="run-selector-wrap">
+          <label for="run-select" class="sr-only">Select recording run</label>
+          <select id="run-select" class="run-select" title="Recorded .nnviz run">
+            <option value="">No runs loaded</option>
+          </select>
+        </div>
+
+        <span id="status-pill" class="status-pill is-offline" title="Connection status">
+          <span class="status-dot"></span>
+          <span id="status-text">IDLE</span>
+        </span>
+      </div>
+
+      <nav class="header-center" aria-label="Workspace views">
+        <div class="tab-group" role="tablist">
+          <button class="tab-btn is-active" data-view="graph" role="tab" aria-selected="true" title="Computation Graph (1)">
+            Graph <span class="tab-key">1</span>
+          </button>
+          <button class="tab-btn" data-view="features" role="tab" aria-selected="false" title="Feature Filmstrip (2)">
+            Features <span class="tab-key">2</span>
+          </button>
+          <button class="tab-btn" data-view="optimizer" role="tab" aria-selected="false" title="Optimizer Telemetry (3)">
+            Optimizer <span class="tab-key">3</span>
+          </button>
+          <button class="tab-btn" data-view="probe" role="tab" aria-selected="false" title="Interactive Input Probe (4)">
+            Probe <span class="tab-key">4</span>
+          </button>
+        </div>
+      </nav>
+
+      <div class="header-right">
+        <div id="flow-controls" class="segmented" title="Edge flow visualization">
+          <button class="seg-btn is-active" data-flow="both" type="button">Both</button>
+          <button class="seg-btn" data-flow="forward" type="button">Fwd</button>
+          <button class="seg-btn" data-flow="gradients" type="button">Grad</button>
+        </div>
+
+        <div id="zoom-controls" class="zoom-group" title="Zoom controls (wheel to zoom, drag to pan, R to fit)">
+          <button id="btn-zoom-out" class="icon-btn" type="button" title="Zoom out (−)">−</button>
+          <span id="zoom-readout" class="zoom-readout">100%</span>
+          <button id="btn-zoom-in" class="icon-btn" type="button" title="Zoom in (+)">+</button>
+          <button id="btn-zoom-fit" class="icon-btn" type="button" title="Fit graph to viewport (R)">Fit</button>
+        </div>
+
+        <div class="divider-v"></div>
+
+        <button id="btn-toggle-inspector" class="icon-btn is-active" type="button" title="Toggle Inspector panel (I)" aria-pressed="true">
+          Inspector
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Workspace -->
+    <main class="app-main">
+      <section class="stage">
+        <!-- View 1: Computation Graph Canvas -->
+        <div id="view-graph" class="view-pane view-graph is-active">
+          <div id="canvas-stack" class="canvas-stack">
+            <canvas id="gl-canvas" class="canvas-layer"></canvas>
+            <canvas id="dag-canvas" class="canvas-layer"></canvas>
+
+            <div class="canvas-hud canvas-hud-tl">
+              <span class="hud-chip" id="hud-model">NO MODEL</span>
+              <span class="hud-chip" id="hud-lod">LOD <strong>MESO</strong></span>
+            </div>
+
+            <div class="canvas-hud canvas-hud-bl">
+              <span class="hud-chip"><span class="legend-swatch slate"></span> Forward / +w</span>
+              <span class="hud-chip"><span class="legend-swatch vermilion"></span> Grad / −w</span>
+              <span class="hud-chip"><span class="legend-swatch ochre"></span> Act / Select</span>
+              <span class="hud-chip"><span class="legend-swatch sage"></span> Healthy / Skip</span>
+            </div>
+
+            <div class="canvas-hud canvas-hud-br">
+              <span class="hud-chip" id="hud-render-mode">CANVAS2D</span>
+            </div>
+
+            <div id="canvas-empty" class="canvas-empty">
+              <div class="empty-card">
+                <h2>No recording selected</h2>
+                <p>Serve a <code>.nnviz</code> recording or a directory of runs, or attach live streaming to a training script.</p>
+                <code>python -m nnviz serve runs/</code>
+              </div>
+            </div>
+
+            <div id="dag-tooltip" class="dag-tooltip" role="tooltip"></div>
+          </div>
+        </div>
+
+        <!-- View 2: Feature Filmstrip -->
+        <div id="view-features" class="view-pane">
+          <div id="panel-features" class="panel-fill"></div>
+        </div>
+
+        <!-- View 3: Optimizer Telemetry -->
+        <div id="view-optimizer" class="view-pane">
+          <div id="panel-optimizer" class="panel-fill"></div>
+        </div>
+
+        <!-- View 4: Interactive Probe -->
+        <div id="view-probe" class="view-pane">
+          <div id="panel-probe" class="panel-fill"></div>
+        </div>
+      </section>
+
+      <!-- Collapsible Right Inspector Sheet -->
+      <aside id="inspector-drawer" class="inspector-drawer" aria-label="Layer Inspector">
+        <div id="panel-inspector"></div>
+      </aside>
+    </main>
+
+    <!-- Bottom Timeline Ruler -->
+    <footer class="app-timeline">
+      <div id="panel-timeline" class="panel-fill"></div>
+    </footer>
+  </div>
+
+  <div id="toast-banner" class="toast-banner" role="alert"></div>
+
+  <script type="module" src="./js/main.js"></script>
+</body>
+</html>

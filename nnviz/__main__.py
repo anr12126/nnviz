@@ -1,0 +1,153 @@
+"""Command-line interface for nnviz."""
+
+from __future__ import annotations
+
+import argparse
+import subprocess
+import sys
+from pathlib import Path
+from typing import Optional
+
+from nnviz.server.http_server import serve
+
+
+def _fmt_float(val: object, spec: str = ".4f") -> str:
+    if val is None:
+        return "—"
+    try:
+        return format(float(val), spec)
+    except (TypeError, ValueError):
+        return str(val)
+
+
+def _cmd_serve(args: argparse.Namespace) -> int:
+    target = args.path_or_dir
+    if target is None:
+        default_runs = Path.cwd() / "runs"
+        target = str(default_runs) if default_runs.is_dir() else str(Path.cwd())
+    serve(
+        target,
+        host=args.host,
+        port=args.port,
+        open_browser=not args.no_browser,
+    )
+    return 0
+
+
+def _cmd_inspect(args: argparse.Namespace) -> int:
+    path = Path(args.path)
+    if not path.is_file():
+        print(f"Error: file not found: {path}", file=sys.stderr)
+        return 1
+
+    from nnviz.storage.reader import RunReader
+
+    with RunReader(path) as reader:
+        meta = reader.meta or {}
+        graph = meta.get("graph") or {}
+        nodes = graph.get("nodes") or []
+        edges = graph.get("edges") or []
+        timeline = reader.timeline() if hasattr(reader, "timeline") else []
+        index = getattr(reader, "index", None)
+        step_count = len(index) if index is not None else len(timeline)
+
+        size_bytes = path.stat().st_size
+        total_params = meta.get("total_params", graph.get("total_params", 0))
+        final = timeline[-1] if timeline else {}
+
+        print(f"nnviz Run Inspection: {path.name}")
+        print("-" * 56)
+        rows = [
+            ("Run name", meta.get("run_name", path.stem)),
+            ("Model name", meta.get("model_name", "—")),
+            ("Format version", meta.get("format_version", 1)),
+            ("Created at", meta.get("created_at", "—")),
+            ("File size", f"{size_bytes:,} bytes ({size_bytes / (1024 * 1024):.2f} MiB)"),
+            ("Total params", f"{int(total_params):,}" if total_params is not None else "—"),
+            ("Tracer mode", graph.get("tracer_mode", "—")),
+            ("Graph nodes", len(nodes)),
+            ("Graph edges", len(edges)),
+            ("Recorded steps", step_count),
+            ("Final step", final.get("step", "—")),
+            ("Final epoch", final.get("epoch", "—")),
+            ("Final loss", _fmt_float(final.get("loss"))),
+            ("Final train acc", _fmt_float(final.get("train_acc"))),
+            ("Final val acc", _fmt_float(final.get("val_acc"))),
+        ]
+        width = max(len(k) for k, _ in rows)
+        for k, v in rows:
+            print(f"  {k:<{width}}  :  {v}")
+
+        if nodes:
+            print("\nLayers:")
+            for n in nodes:
+                nid = n.get("id", "?")
+                name = n.get("name", nid)
+                op = n.get("op_kind", n.get("module_type", "?"))
+                params = n.get("params", 0)
+                print(f"  - {name:<24} ({op:<12})  params={int(params):>9,}")
+
+    return 0
+
+
+def _cmd_demo(args: argparse.Namespace) -> int:
+    runs_dir = Path.cwd() / "runs"
+    existing = list(runs_dir.glob("*.nnviz")) if runs_dir.is_dir() else []
+    if not existing:
+        gen_script = Path.cwd() / "scripts" / "generate_demos.py"
+        if not gen_script.is_file():
+            # Also check relative to package root
+            gen_script = Path(__file__).resolve().parent.parent / "scripts" / "generate_demos.py"
+        if not gen_script.is_file():
+            print("Error: scripts/generate_demos.py not found and no runs/*.nnviz exist.", file=sys.stderr)
+            return 1
+        print(f"Generating demo recordings via {gen_script}...")
+        result = subprocess.run([sys.executable, str(gen_script)], check=False)
+        if result.returncode != 0:
+            print(f"Error: generate_demos.py exited with status {result.returncode}", file=sys.stderr)
+            return result.returncode
+
+    serve(
+        runs_dir,
+        host=args.host,
+        port=args.port,
+        open_browser=not args.no_browser,
+    )
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="nnviz",
+        description="Drafting-table neural network visualizer & recording inspector.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_serve = sub.add_parser("serve", help="Serve .nnviz recordings and the web UI.")
+    p_serve.add_argument("path_or_dir", nargs="?", default=None, help="Path to a .nnviz file or directory of runs.")
+    p_serve.add_argument("--host", default="127.0.0.1", help="Bind address (default: 127.0.0.1).")
+    p_serve.add_argument("--port", type=int, default=8765, help="Bind port (default: 8765).")
+    p_serve.add_argument("--no-browser", action="store_true", help="Do not open a browser window automatically.")
+    p_serve.set_defaults(func=_cmd_serve)
+
+    p_inspect = sub.add_parser("inspect", help="Print summary table for a .nnviz recording.")
+    p_inspect.add_argument("path", help="Path to a .nnviz file.")
+    p_inspect.set_defaults(func=_cmd_inspect)
+
+    p_demo = sub.add_parser("demo", help="Generate demo recordings if needed and serve runs/.")
+    p_demo.add_argument("--host", default="127.0.0.1", help="Bind address (default: 127.0.0.1).")
+    p_demo.add_argument("--port", type=int, default=8765, help="Bind port (default: 8765).")
+    p_demo.add_argument("--no-browser", action="store_true", help="Do not open a browser window automatically.")
+    p_demo.set_defaults(func=_cmd_demo)
+
+    return parser
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    return int(args.func(args))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

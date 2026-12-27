@@ -1,0 +1,166 @@
+/* nnviz — Warm Drafting-Paper / Tufte Manual Design Tokens */
+:root {
+  /* Paper surfaces */
+  --paper: #F5F2EB;
+  --paper-elevated: #EFECE4;
+  --paper-cell: #FAF8F3;
+  --paper-sunken: #E8E4DA;
+
+  /* Structural rules */
+  --rule: #D4CFC3;
+  --rule-strong: #BDB6A6;
+  --rule-faint: #E4E0D6;
+
+  /* Ink */
+  --ink: #1C1B18;
+  --ink-muted: #5A564D;
+  --ink-faint: #8A8579;
+  --ink-inverse: #FAF8F3;
+
+  /* Semantic drafting pigments */
+  --slate: #2F5D8A;
+  --slate-soft: rgba(47, 93, 138, 0.12);
+  --slate-mid: rgba(47, 93, 138, 0.28);
+
+  --vermilion: #C94A2E;
+  --vermilion-soft: rgba(201, 74, 46, 0.12);
+  --vermilion-mid: rgba(201, 74, 46, 0.28);
+
+  --ochre: #B8860B;
+  --ochre-soft: rgba(184, 134, 11, 0.14);
+  --ochre-mid: rgba(184, 134, 11, 0.30);
+
+  --sage: #3D6B52;
+  --sage-soft: rgba(61, 107, 82, 0.12);
+  --sage-mid: rgba(61, 107, 82, 0.28);
+
+  /* Typography */
+  --font-sans: "Inter", "Helvetica Neue", Helvetica, Arial, system-ui, -apple-system, sans-serif;
+  --font-mono: "SF Mono", "JetBrains Mono", "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  --text-2xs: 10px;
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-base: 13px;
+  --text-md: 14px;
+  --text-lg: 16px;
+
+  /* Spacing & geometry */
+  --radius-none: 0px;
+  --radius-xs: 1px;
+  --radius-sm: 2px;
+
+  --header-h: 44px;
+  --timeline-h: 76px;
+  --inspector-w: 320px;
+
+  /* Z-index layers */
+  --z-canvas: 1;
+  --z-overlay: 10;
+  --z-tooltip: 30;
+  --z-panel: 20;
+  --z-inspector: 25;
+  --z-header: 40;
+  --z-timeline: 40;
+  --z-modal: 60;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background-color: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: var(--text-base);
+  line-height: 1.4;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+button,
+select,
+input,
+textarea {
+  font-family: inherit;
+  font-size: inherit;
+  color: inherit;
+}
+
+.mono,
+.tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Shared drafting hairline scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--paper-elevated);
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--rule-strong);
+  border-radius: 0;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--ink-faint);
+}
+
+/* Utility rules */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.rule-b {
+  border-bottom: 1px solid var(--rule);
+}
+
+.rule-t {
+  border-top: 1px solid var(--rule);
+}
+
+.rule-l {
+  border-left: 1px solid var(--rule);
+}
+
+.rule-r {
+  border-right: 1px solid var(--rule);
+}
+
+.hairline-box {
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  background: var(--paper-cell);
+}
+
+.section-label {
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+}
