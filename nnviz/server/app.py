@@ -495,13 +495,18 @@ def _normalize_probe_result(res: dict[str, Any]) -> dict[str, Any]:
         grad_cam = res.get("heatmap")
 
     feature_maps = res.get("feature_maps", {})
-    return {
+    out: dict[str, Any] = {
         "probs": probs,
         "prediction": prediction,
         "confidence": confidence,
         "grad_cam": _to_jsonable(grad_cam),
         "feature_maps": _to_jsonable(feature_maps),
+        "layers": _to_jsonable(res.get("layers", [])),
     }
+    for key in ("step", "epoch", "saliency_method", "saliency_layer", "target_class"):
+        if key in res:
+            out[key] = _to_jsonable(res[key])
+    return out
 
 
 def json_bytes(data: Any) -> bytes:

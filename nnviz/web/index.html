@@ -46,18 +46,19 @@
           </button>
         </div>
 
-        <button id="btn-tour" class="tour-btn" type="button" data-tip="ui_tour_btn" aria-pressed="false">
-          <span class="tour-dot"></span>
-          Start Guided Tour
-          <span class="tab-key">T</span>
-        </button>
+        <div class="layer-stepper" id="layer-stepper" aria-label="Layer step viewer">
+          <button id="btn-layer-prev" class="icon-btn layer-step-btn" type="button" title="Previous layer (←)" data-tip="ui_layer_prev">‹</button>
+          <select id="layer-select" class="layer-select" aria-label="Select layer to inspect fullscreen" data-tip="ui_layer_select">
+            <option value="0">Layer 1 · Loading…</option>
+          </select>
+          <button id="btn-layer-next" class="icon-btn layer-step-btn" type="button" title="Next layer (→)" data-tip="ui_layer_next">›</button>
+          <button id="btn-layer-open" class="layer-open-btn" type="button" title="Open fullscreen layer view (Enter)" data-tip="ui_layer_open">
+            Open Layer View
+          </button>
+        </div>
       </nav>
 
       <div class="header-right">
-        <button id="btn-math-toggle" class="icon-btn" type="button" data-tip="ui_math_toggle" aria-pressed="false">
-          Beginner
-        </button>
-
         <div class="slider-chip" id="neuron-slider-wrap" data-tip="ui_neuron_slider">
           <label for="neuron-slider" class="slider-label">Neurons</label>
           <input id="neuron-slider" class="neuron-slider" type="range" min="4" max="32" step="2" value="12" />
@@ -98,11 +99,11 @@
             <div id="onboarding-banner" class="onboarding-banner" role="region" aria-label="Quick start guide">
               <div class="onboarding-items">
                 <span class="onboarding-tag">START HERE</span>
-                <span class="onboarding-step"><strong>1.</strong> Click <em>Start Guided Tour</em></span>
+                <span class="onboarding-step"><strong>1.</strong> Pick a layer (or press →) to go fullscreen with real data</span>
                 <span class="onboarding-sep">·</span>
-                <span class="onboarding-step"><strong>2.</strong> Zoom in to see real neurons &amp; weights</span>
+                <span class="onboarding-step"><strong>2.</strong> Shuffle examples on the left</span>
                 <span class="onboarding-sep">·</span>
-                <span class="onboarding-step"><strong>3.</strong> Hover over anything for plain-English help</span>
+                <span class="onboarding-step"><strong>3.</strong> Use Detail Scale to show more or fewer neurons</span>
               </div>
               <button id="btn-dismiss-onboarding" class="onboarding-close" type="button" aria-label="Dismiss guide">✕</button>
             </div>
@@ -126,9 +127,6 @@
             <!-- Live Input -> Output Bookend Cards -->
             <div id="io-input-host" class="io-host io-host-left"></div>
             <div id="io-output-host" class="io-host io-host-right"></div>
-
-            <!-- Guided Pass Tour Floating Story Card -->
-            <div id="tour-card-host" class="tour-card-host"></div>
 
             <div id="canvas-empty" class="canvas-empty">
               <div class="empty-card">
@@ -169,6 +167,8 @@
       <div id="panel-timeline" class="panel-fill"></div>
     </footer>
   </div>
+
+  <div id="layer-stage-host" class="layer-stage-host is-hidden" aria-label="Fullscreen Layer Stage"></div>
 
   <div id="toast-banner" class="toast-banner" role="alert"></div>
 

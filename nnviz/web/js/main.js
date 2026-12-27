@@ -1,12 +1,13 @@
 /**
- * nnviz Web Application Controller (v0.2 beginner-first interactive visual mode).
+ * nnviz Web Application Controller (v0.3 real-data fullscreen layer stage).
  * Zero-build pure ES modules integrating REST/WS transport, hybrid WebGL2/Canvas2D
- * DAG renderer, Guided Pass Tour, 3-part plain-English tooltips, and all 5 panels.
+ * DAG renderer, live Input->Output bookend cards, fullscreen Layer Stage,
+ * 3-part plain-English tooltips, and all 5 panels.
  */
 import { NnvizTransport } from "./transport.js";
 import { GraphRenderer } from "./canvas/renderer.js";
 import { attachGlobalTooltips } from "./canvas/tooltips.js";
-import { createGuidedTourController, createTourCard } from "./guided_tour.js";
+import { createLayerStage } from "./layer_stage.js";
 import { createIOStage } from "./io_stage.js";
 import { createTimelinePanel } from "./panels/timeline.js";
 import { createInspectorPanel } from "./panels/inspector.js";
@@ -14,7 +15,7 @@ import { createFeatureFilmPanel } from "./panels/feature_film.js";
 import { createOptimizerPanel } from "./panels/optimizer.js";
 import { createProbePanel } from "./panels/probe.js";
 
-const ONBOARDING_KEY = "nnviz_onboarding_dismissed_v2";
+const ONBOARDING_KEY = "nnviz_onboarding_dismissed_v3";
 
 const state = {
   runs: [],
@@ -31,8 +32,13 @@ const state = {
   playSpeed: 1,
   isLive: false,
   liveLock: true,
-  showMath: false,
   maxNeurons: 12,
+  // v0.3 Fullscreen Layer Stage state
+  layerStageOpen: false,
+  activeLayerIdx: 0,
+  detailScale: 10,
+  lastProbeResult: null,
+  // Live example cards state
   examples: [],
   exampleIndex: 0,
   exampleDigit: null,
@@ -48,8 +54,11 @@ const els = {
   statusPill: document.getElementById("status-pill"),
   statusText: document.getElementById("status-text"),
   tabBtns: Array.from(document.querySelectorAll(".tab-btn")),
-  btnTour: document.getElementById("btn-tour"),
-  btnMathToggle: document.getElementById("btn-math-toggle"),
+  btnLayerPrev: document.getElementById("btn-layer-prev"),
+  layerSelect: document.getElementById("layer-select"),
+  btnLayerNext: document.getElementById("btn-layer-next"),
+  btnLayerOpen: document.getElementById("btn-layer-open"),
+  layerStageHost: document.getElementById("layer-stage-host"),
   neuronSliderWrap: document.getElementById("neuron-slider-wrap"),
   neuronSlider: document.getElementById("neuron-slider"),
   neuronSliderVal: document.getElementById("neuron-slider-val"),
@@ -70,7 +79,6 @@ const els = {
   btnDismissOnboarding: document.getElementById("btn-dismiss-onboarding"),
   ioInputHost: document.getElementById("io-input-host"),
   ioOutputHost: document.getElementById("io-output-host"),
-  tourCardHost: document.getElementById("tour-card-host"),
   canvasEmpty: document.getElementById("canvas-empty"),
   hudModel: document.getElementById("hud-model"),
   hudLod: document.getElementById("hud-lod"),
@@ -127,6 +135,114 @@ function getTimelineSteps() {
   return state.timeline.map((t) => Number(t.step ?? t.step_index ?? 0));
 }
 
+function getProbeLayers() {
+  const layers = state.lastProbeResult?.layers;
+  return Array.isArray(layers) ? layers : [];
+}
+
+function formatShapeTag(shape) {
+  if (!Array.isArray(shape) || !shape.length) return "";
+  return ` [${shape.join("×")}]`;
+}
+
+function populateLayerSelect() {
+  const layers = getProbeLayers();
+  els.layerSelect.innerHTML = "";
+  if (layers.length === 0) {
+    const opt = document.createElement("option");
+    opt.value = "0";
+    opt.textContent = "No layers yet";
+    els.layerSelect.appendChild(opt);
+    return;
+  }
+  const total = layers.length;
+  state.activeLayerIdx = Math.max(0, Math.min(total - 1, state.activeLayerIdx));
+  for (let i = 0; i < total; i++) {
+    const layer = layers[i];
+    const opt = document.createElement("option");
+    opt.value = String(i);
+    const label = layer.name || layer.id || layer.module_type || `Layer ${i + 1}`;
+    opt.textContent = `${i + 1}/${total} · ${label}${formatShapeTag(layer.output_shape)}`;
+    els.layerSelect.appendChild(opt);
+  }
+  els.layerSelect.value = String(state.activeLayerIdx);
+}
+
+function syncLayerStage() {
+  const layers = getProbeLayers();
+  layerStage.update({
+    layers,
+    activeIndex: state.activeLayerIdx,
+    example: currentExample(),
+    probeResult: state.lastProbeResult,
+    detailScale: state.detailScale,
+    stepIdx: state.currentStepIdx,
+    epoch: state.stepData?.epoch ?? 0,
+    modelName: state.meta?.model_name || state.meta?.run_name || "nnviz",
+  });
+}
+
+function openLayerStage(layerIdx = state.activeLayerIdx) {
+  const layers = getProbeLayers();
+  if (layers.length > 0) {
+    state.activeLayerIdx = Math.max(0, Math.min(layers.length - 1, layerIdx));
+  } else {
+    state.activeLayerIdx = 0;
+  }
+  els.layerSelect.value = String(state.activeLayerIdx);
+  dismissOnboarding();
+  stopPlayback();
+  state.layerStageOpen = true;
+  els.btnLayerOpen.classList.add("is-active");
+  els.layerStageHost.classList.remove("is-hidden");
+  layerStage.setVisible(true);
+  syncLayerStage();
+}
+
+function closeLayerStage() {
+  state.layerStageOpen = false;
+  els.btnLayerOpen.classList.remove("is-active");
+  els.layerStageHost.classList.add("is-hidden");
+  layerStage.setVisible(false);
+  requestAnimationFrame(() => renderer.resize());
+}
+
+function stepLayer(delta) {
+  const layers = getProbeLayers();
+  if (layers.length === 0) return;
+  const next = Math.max(0, Math.min(layers.length - 1, state.activeLayerIdx + delta));
+  state.activeLayerIdx = next;
+  els.layerSelect.value = String(next);
+  syncLayerStage();
+}
+
+function findLayerIndexForNode(nodeId) {
+  if (!nodeId) return -1;
+  const layers = getProbeLayers();
+  if (!layers.length) return -1;
+  const node = findNodeIr(nodeId);
+  const candidates = [nodeId, node?.name].filter(Boolean).map((s) => String(s).toLowerCase());
+
+  // Exact match on id or name
+  let idx = layers.findIndex((l) => {
+    const lid = String(l.id || "").toLowerCase();
+    const lname = String(l.name || "").toLowerCase();
+    return candidates.includes(lid) || candidates.includes(lname);
+  });
+  if (idx >= 0) return idx;
+
+  // Substring / suffix match (FX names often use dots vs underscores)
+  idx = layers.findIndex((l) => {
+    const lid = String(l.id || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+    const lname = String(l.name || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+    return candidates.some((c) => {
+      const norm = c.replace(/[^a-z0-9]/g, "");
+      return norm && (lid === norm || lname === norm || lid.endsWith(norm) || norm.endsWith(lid));
+    });
+  });
+  return idx;
+}
+
 function updateInspector() {
   const nodeIr = findNodeIr(state.selectedNodeId);
   const nodeState = nodeIr ? state.stepData?.nodes?.[nodeIr.id] || null : null;
@@ -144,7 +260,7 @@ function updateActiveViewPanels() {
   }
 }
 
-function selectNode(nodeId) {
+function selectNode(nodeId, { openStage = false } = {}) {
   state.selectedNodeId = nodeId;
   renderer.setSelectedNode(nodeId);
   updateInspector();
@@ -154,6 +270,10 @@ function selectNode(nodeId) {
   if (state.activeView === "features") {
     featureFilmPanel.update(state.meta, state.stepData, state.selectedNodeId);
   }
+  if (openStage && nodeId) {
+    const layerIdx = findLayerIndexForNode(nodeId);
+    openLayerStage(layerIdx >= 0 ? layerIdx : 0);
+  }
 }
 
 function setInspectorOpen(open) {
@@ -162,20 +282,6 @@ function setInspectorOpen(open) {
   els.btnInspector.classList.toggle("is-active", state.inspectorOpen);
   els.btnInspector.setAttribute("aria-pressed", String(state.inspectorOpen));
   requestAnimationFrame(() => renderer.resize());
-}
-
-function setShowMath(show) {
-  state.showMath = Boolean(show);
-  renderer.setShowMath(state.showMath);
-  globalTooltips.setShowMath?.(state.showMath);
-  els.btnMathToggle.textContent = state.showMath ? "Show Math" : "Beginner";
-  els.btnMathToggle.classList.toggle("is-math", state.showMath);
-  els.btnMathToggle.setAttribute("aria-pressed", String(state.showMath));
-
-  if (tourController.isActive()) {
-    const tState = tourController.getState();
-    tourCard.update(tState, tState.stage, state.showMath);
-  }
 }
 
 function setActiveView(view) {
@@ -197,11 +303,7 @@ function setActiveView(view) {
   els.zoomControls.style.display = isGraph ? "" : "none";
   els.neuronSliderWrap.style.display = isGraph ? "" : "none";
   renderer.setActive(isGraph);
-
-  if (!isGraph && tourController.isActive()) {
-    tourController.stop();
-  }
-  ioStage.setVisible(isGraph && !tourController.isActive() && state.examples.length > 0);
+  ioStage.setVisible(isGraph && state.examples.length > 0);
 
   updateActiveViewPanels();
 }
@@ -243,25 +345,6 @@ function stepRelative(delta) {
   loadStep(list[targetPos]);
 }
 
-function toggleTour() {
-  if (tourController.isActive()) {
-    tourController.stop();
-    return;
-  }
-  if (!state.meta?.graph?.nodes?.length) {
-    showToast("Load a recording first to start the Guided Tour.");
-    return;
-  }
-  dismissOnboarding();
-  stopPlayback();
-  setActiveView("graph");
-  els.btnTour.classList.add("is-active");
-  els.btnTour.setAttribute("aria-pressed", "true");
-  ioStage.setVisible(false);
-  tourCard.setVisible(true);
-  tourController.start(state.meta.graph, state.stepData);
-}
-
 // ── Live Input -> Output Bookend Example Helpers ──────────────────────────────
 
 function currentExample() {
@@ -270,17 +353,26 @@ function currentExample() {
   return state.examples[idx];
 }
 
+function applyProbeResult(res, { stepIdx, epoch, errorMessage } = {}) {
+  state.lastProbeResult = res || null;
+  ioStage.updatePrediction(res, { stepIdx, epoch, errorMessage });
+  populateLayerSelect();
+  if (state.layerStageOpen) {
+    syncLayerStage();
+  }
+}
+
 async function refreshExamplePrediction() {
   const ex = currentExample();
-  if (!ex || !state.runId) {
-    ioStage.updatePrediction(null, { stepIdx: state.currentStepIdx, epoch: state.stepData?.epoch ?? 0 });
-    return;
-  }
   const stepIdx = state.currentStepIdx;
   const epoch = state.stepData?.epoch ?? 0;
+  if (!ex || !state.runId) {
+    applyProbeResult(null, { stepIdx, epoch });
+    return;
+  }
   const cacheKey = `${state.runId}::${stepIdx}::${ex.id}`;
   if (state._probeCache.has(cacheKey)) {
-    ioStage.updatePrediction(state._probeCache.get(cacheKey), { stepIdx, epoch });
+    applyProbeResult(state._probeCache.get(cacheKey), { stepIdx, epoch });
     return;
   }
 
@@ -294,10 +386,10 @@ async function refreshExamplePrediction() {
       const oldest = state._probeCache.keys().next().value;
       state._probeCache.delete(oldest);
     }
-    ioStage.updatePrediction(res, { stepIdx, epoch });
+    applyProbeResult(res, { stepIdx, epoch });
   } catch (err) {
     if (seq !== state._probeSeq) return;
-    ioStage.updatePrediction(null, { stepIdx, epoch, errorMessage: err.message });
+    applyProbeResult(null, { stepIdx, epoch, errorMessage: err.message });
   }
 }
 
@@ -314,7 +406,7 @@ async function loadExamples({ digit = state.exampleDigit, randomStart = true } =
     state.examples = payload.examples;
     state.exampleIndex = randomStart ? Math.floor(Math.random() * state.examples.length) : 0;
     ioStage.updateExample(currentExample(), { position: state.exampleIndex, total: state.examples.length });
-    ioStage.setVisible(state.activeView === "graph" && !tourController.isActive());
+    ioStage.setVisible(state.activeView === "graph");
     refreshExamplePrediction();
   } catch {
     state.examples = [];
@@ -360,8 +452,8 @@ function stepExample(delta) {
 
 // ── Instantiate Core Components ───────────────────────────────────────────────
 
-const globalTooltips = attachGlobalTooltips(els.tooltip, {
-  getShowMath: () => state.showMath,
+attachGlobalTooltips(els.tooltip, {
+  getShowMath: () => false,
 });
 
 const renderer = new GraphRenderer({
@@ -370,8 +462,8 @@ const renderer = new GraphRenderer({
   dagCanvas: els.dagCanvas,
   tooltipEl: els.tooltip,
   maxNeurons: state.maxNeurons,
-  showMath: state.showMath,
-  onSelectNode: (nodeId) => selectNode(nodeId),
+  showMath: false,
+  onSelectNode: (nodeId) => selectNode(nodeId, { openStage: Boolean(nodeId) }),
   onCameraChange: ({ zoom, lod }) => {
     els.zoomReadout.textContent = `${Math.round(zoom * 100)}%`;
     els.hudLod.innerHTML = `LOD <strong>${lod.toUpperCase()}</strong>`;
@@ -381,14 +473,24 @@ const renderer = new GraphRenderer({
   },
 });
 
-const tourCard = createTourCard(els.tourCardHost, {
-  onPrev: () => tourController.prev(),
-  onNext: () => tourController.next(),
-  onTogglePlay: () => tourController.togglePlay(),
-  onSpeedChange: (speed) => tourController.setSpeed(speed),
-  onExit: () => tourController.stop(),
+const layerStage = createLayerStage(els.layerStageHost, {
+  onPrev: () => stepLayer(-1),
+  onNext: () => stepLayer(1),
+  onSelectLayer: (idx) => {
+    const layers = getProbeLayers();
+    if (!layers.length) return;
+    state.activeLayerIdx = Math.max(0, Math.min(layers.length - 1, Number(idx) || 0));
+    els.layerSelect.value = String(state.activeLayerIdx);
+    syncLayerStage();
+  },
+  onDetailChange: (val) => {
+    const n = Math.max(4, Math.min(32, Math.round(Number(val) || 10)));
+    state.detailScale = n;
+    syncLayerStage();
+  },
+  onClose: () => closeLayerStage(),
 });
-tourCard.setVisible(false);
+layerStage.setVisible(false);
 
 const ioStage = createIOStage(els.ioInputHost, els.ioOutputHost, {
   onShuffle: () => shuffleExample(),
@@ -398,26 +500,6 @@ const ioStage = createIOStage(els.ioInputHost, els.ioOutputHost, {
   onOpenProbe: () => setActiveView("probe"),
 });
 ioStage.setVisible(false);
-
-const tourController = createGuidedTourController({
-  onStageChange: (stage, tourState) => {
-    renderer.setTourStage(stage);
-    tourCard.update(tourState, stage, state.showMath);
-    if (stage?.nodeId) {
-      state.selectedNodeId = stage.nodeId;
-      renderer.setSelectedNode(stage.nodeId);
-      updateInspector();
-    }
-  },
-  onExit: () => {
-    renderer.setTourStage(null);
-    tourCard.setVisible(false);
-    ioStage.setVisible(state.activeView === "graph" && state.examples.length > 0);
-    els.btnTour.classList.remove("is-active");
-    els.btnTour.setAttribute("aria-pressed", "false");
-    renderer.fitGraph(false);
-  },
-});
 
 const timelinePanel = createTimelinePanel(document.getElementById("panel-timeline"), {
   onStepChange: (stepIdx) => {
@@ -537,7 +619,6 @@ function applyMeta(meta) {
     state.selectedNodeId = firstParam.id;
     renderer.setSelectedNode(firstParam.id);
   }
-  tourController.updateData?.(meta.graph || null, state.stepData);
   updateInspector();
   updateActiveViewPanels();
 }
@@ -547,7 +628,6 @@ function applyStepData(stepIdx, stepData) {
   state.stepData = stepData;
   renderer.setStepData(stepData);
   timelinePanel.updateStep(stepIdx, stepData, state.meta);
-  tourController.updateData?.(state.meta?.graph || null, stepData);
   updateInspector();
   updateActiveViewPanels();
   refreshExamplePrediction();
@@ -566,13 +646,15 @@ async function loadStep(stepIdx) {
 async function selectRun(runId) {
   if (!runId) return;
   stopPlayback();
-  if (tourController.isActive()) tourController.stop();
   state.runId = runId;
   state.selectedNodeId = null;
   state.stepData = null;
+  state.lastProbeResult = null;
+  state.activeLayerIdx = 0;
   els.runSelect.value = runId;
   transport.clearCache();
   state._probeCache.clear();
+  populateLayerSelect();
 
   try {
     const meta = await transport.getRunMeta(runId);
@@ -617,9 +699,24 @@ els.runSelect.addEventListener("change", (evt) => {
   selectRun(evt.target.value);
 });
 
-els.btnTour.addEventListener("click", () => toggleTour());
+els.btnLayerPrev.addEventListener("click", () => {
+  stepLayer(-1);
+  if (!state.layerStageOpen) openLayerStage(state.activeLayerIdx);
+});
 
-els.btnMathToggle.addEventListener("click", () => setShowMath(!state.showMath));
+els.btnLayerNext.addEventListener("click", () => {
+  stepLayer(1);
+  if (!state.layerStageOpen) openLayerStage(state.activeLayerIdx);
+});
+
+els.layerSelect.addEventListener("change", (evt) => {
+  openLayerStage(Number(evt.target.value) || 0);
+});
+
+els.btnLayerOpen.addEventListener("click", () => {
+  if (state.layerStageOpen) closeLayerStage();
+  else openLayerStage(state.activeLayerIdx);
+});
 
 els.neuronSlider.addEventListener("input", (evt) => {
   const val = Number(evt.target.value) || 12;
@@ -655,33 +752,30 @@ window.addEventListener("keydown", (evt) => {
   const tag = evt.target?.tagName?.toLowerCase();
   if (tag === "input" || tag === "textarea" || tag === "select") return;
 
-  if (evt.key === "Escape" && tourController.isActive()) {
-    tourController.stop();
-    return;
-  }
-
-  if (evt.key === "t" || evt.key === "T") {
-    evt.preventDefault();
-    toggleTour();
-    return;
-  }
-
-  if (tourController.isActive()) {
+  if (state.layerStageOpen) {
+    if (evt.key === "Escape") {
+      evt.preventDefault();
+      closeLayerStage();
+      return;
+    }
     if (evt.key === "ArrowLeft") {
       evt.preventDefault();
-      tourController.prev();
+      stepLayer(-1);
       return;
     }
     if (evt.key === "ArrowRight") {
       evt.preventDefault();
-      tourController.next();
+      stepLayer(1);
       return;
     }
-    if (evt.code === "Space") {
-      evt.preventDefault();
-      tourController.togglePlay();
-      return;
-    }
+    return;
+  }
+
+  if (evt.key === "Enter" && state.activeView === "graph") {
+    evt.preventDefault();
+    const layerIdx = findLayerIndexForNode(state.selectedNodeId);
+    openLayerStage(layerIdx >= 0 ? layerIdx : state.activeLayerIdx);
+    return;
   }
 
   if (evt.code === "Space") {
@@ -719,6 +813,7 @@ window.addEventListener("keydown", (evt) => {
 async function boot() {
   inspectorPanel.update(null, null, null);
   timelinePanel.updateMeta({ timeline: [] });
+  populateLayerSelect();
 
   try {
     const runs = await transport.listRuns();
