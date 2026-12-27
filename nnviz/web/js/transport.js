@@ -39,6 +39,29 @@ export class NnvizTransport {
     return Array.isArray(data) ? data : (data.runs || []);
   }
 
+  async getExamples({ digit = null, count = 20, offset = 0 } = {}) {
+    const params = new URLSearchParams();
+    params.set("count", String(count));
+    if (offset > 0) params.set("offset", String(offset));
+    if (digit !== null && digit !== undefined && digit !== "all") {
+      params.set("digit", String(digit));
+    }
+    const res = await fetch(this._api(`/api/examples?${params.toString()}`));
+    if (!res.ok) throw new Error(`Failed to load examples (${res.status})`);
+    return res.json();
+  }
+
+  async getRandomExample({ digit = null } = {}) {
+    const params = new URLSearchParams();
+    if (digit !== null && digit !== undefined && digit !== "all") {
+      params.set("digit", String(digit));
+    }
+    const qs = params.toString();
+    const res = await fetch(this._api(`/api/examples/random${qs ? `?${qs}` : ""}`));
+    if (!res.ok) throw new Error(`Failed to load random example (${res.status})`);
+    return res.json();
+  }
+
   async getRunMeta(runId) {
     const res = await fetch(this._api(`/api/run/${encodeURIComponent(runId)}/meta`));
     if (!res.ok) throw new Error(`Failed to load meta for "${runId}" (${res.status})`);

@@ -102,6 +102,7 @@ class NNVizApp:
         self._run_dirs: list[Path] = []
         self._explicit_files: list[Path] = []
         self._reader_cache: dict[str, tuple[float, int, Any]] = {}
+        self._examples_cache: Optional[tuple[np.ndarray, np.ndarray, str]] = None
 
         if paths:
             for p in paths:
@@ -347,6 +348,86 @@ class NNVizApp:
             return 500, {"error": "probe_failed", "message": str(exc)}
 
         return 200, _normalize_probe_result(res)
+
+    def _load_examples_dataset(self) -> Optional[tuple[np.ndarray, np.ndarray, str]]:
+        """Lazily load & cache 28x28 grayscale example images (MNIST val/test split)."""
+        if self._examples_cache is not None:
+            return self._examples_cache
+
+        repo_root = Path(__file__).resolve().parent.parent.parent
+        candidates = [
+            repo_root / "examples" / "hw12_mnist" / "data" / "mnist_hw12.npz",
+            Path.cwd() / "examples" / "hw12_mnist" / "data" / "mnist_hw12.npz",
+            Path.cwd() / "data" / "mnist_hw12.npz",
+        ]
+        for npz_path in candidates:
+            if not npz_path.is_file():
+                continue
+            try:
+                data = np.load(npz_path)
+                if "X_test" in data and "y_test" in data:
+                    images = np.asarray(data["X_test"], dtype=np.float32)
+                    labels = np.asarray(data["y_test"], dtype=np.int64)
+                    split = "test"
+                elif "X_val" in data and "y_val" in data:
+                    images = np.asarray(data["X_val"], dtype=np.float32)
+                    labels = np.asarray(data["y_val"], dtype=np.int64)
+                    split = "val"
+                else:
+                    continue
+                if images.max() > 1.5:
+                    images = images / 255.0
+                images = np.clip(images, 0.0, 1.0)
+                if images.ndim == 4:
+                    images = images[:, 0]
+                self._examples_cache = (images, labels, split)
+                return self._examples_cache
+            except Exception:
+                continue
+        return None
+
+    def get_examples(
+        self,
+        *,
+        digit: Optional[int] = None,
+        count: int = 20,
+        offset: int = 0,
+        random_pick: bool = False,
+    ) -> dict[str, Any]:
+        """Return real 28x28 example digits for the Input -> Output bookends."""
+        import random
+
+        ds = self._load_examples_dataset()
+        if ds is None:
+            return {"available": False, "total": 0, "split": "none", "examples": []}
+
+        images, labels, split = ds
+        if digit is not None and 0 <= digit <= 9:
+            idxs = np.flatnonzero(labels == digit)
+        else:
+            idxs = np.arange(len(labels))
+
+        total = int(len(idxs))
+        if total == 0:
+            return {"available": True, "total": 0, "split": split, "examples": []}
+
+        if random_pick:
+            chosen = [int(idxs[random.randrange(total)])]
+        else:
+            start = max(0, offset % total)
+            limit = max(1, min(60, int(count)))
+            chosen = [int(idxs[(start + k) % total]) for k in range(min(limit, total))]
+
+        examples = []
+        for idx in chosen:
+            examples.append({
+                "id": f"{split}-{idx}",
+                "index": idx,
+                "label": int(labels[idx]),
+                "split": split,
+                "pixels": np.round(images[idx], 4).tolist(),
+            })
+        return {"available": True, "total": total, "split": split, "examples": examples}
 
     def resolve_static_path(self, raw_url_path: str) -> tuple[int, Optional[Path]]:
         """Safely map a URL path to a file inside ``self.web_dir``.

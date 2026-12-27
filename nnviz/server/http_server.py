@@ -173,7 +173,7 @@ class NNVizServer:
                 await writer.drain()
                 return
 
-            response = self._dispatch(method, path, body)
+            response = self._dispatch(method, path, parsed.query, body)
             writer.write(response)
             await writer.drain()
         except Exception as exc:  # pragma: no cover - defensive
@@ -192,7 +192,7 @@ class NNVizServer:
             except Exception:
                 pass
 
-    def _dispatch(self, method: str, path: str, body: bytes) -> bytes:
+    def _dispatch(self, method: str, path: str, query: str, body: bytes) -> bytes:
         # API routes
         if path == "/api/health":
             if method != "GET":
@@ -202,6 +202,38 @@ class NNVizServer:
                 "version": SERVER_VERSION,
                 "live_clients": self.app.ws_hub.client_count,
             }
+            return _build_response(200, json_bytes(payload), "application/json; charset=utf-8")
+
+        if path == "/api/examples" or path == "/api/examples/random":
+            if method != "GET":
+                return _build_response(405, json_bytes({"error": "method_not_allowed"}), "application/json; charset=utf-8")
+            qs = urllib.parse.parse_qs(query or "")
+            digit: Optional[int] = None
+            if "digit" in qs and qs["digit"][0] not in ("", "all"):
+                try:
+                    d = int(qs["digit"][0])
+                    if 0 <= d <= 9:
+                        digit = d
+                except ValueError:
+                    digit = None
+            count = 20
+            if "count" in qs:
+                try:
+                    count = max(1, min(60, int(qs["count"][0])))
+                except ValueError:
+                    count = 20
+            offset = 0
+            if "offset" in qs:
+                try:
+                    offset = max(0, int(qs["offset"][0]))
+                except ValueError:
+                    offset = 0
+            payload = self.app.get_examples(
+                digit=digit,
+                count=count,
+                offset=offset,
+                random_pick=(path == "/api/examples/random"),
+            )
             return _build_response(200, json_bytes(payload), "application/json; charset=utf-8")
 
         if path == "/api/runs":

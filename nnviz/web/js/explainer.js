@@ -600,6 +600,61 @@ export const EXPLAINER = {
     what: "Overlays a warm highlight on the pixels that mattered most for the network's decision.",
     why: "Builds trust by showing whether the model looked at the actual stroke—or got distracted by background noise.",
   },
+  io_input_card: {
+    title: "Initial Input Example",
+    category: "Input",
+    what: "Shows the exact handwritten digit entering the network right now as a 28×28 grid of brightness numbers.",
+    why: "Seeing a real example makes every layer in the middle feel concrete instead of abstract math.",
+  },
+  io_output_card: {
+    title: "Final Output Prediction",
+    category: "Output",
+    what: "Shows what the network actually guesses for this exact input at the current training step.",
+    why: "Scrub the timeline from early steps to the end to watch its guess sharpen and flip from wrong to right.",
+  },
+  io_shuffle: {
+    title: "Random Example",
+    category: "Input",
+    what: "Picks a new random handwritten digit from the test dataset and sends it through the network immediately.",
+    why: "Testing several different examples shows where the network is strong and where it still gets tricked.",
+  },
+  io_prev: {
+    title: "Previous Example",
+    category: "Input",
+    what: "Steps backward to the previous handwritten digit in the current list.",
+    why: "Handy for comparing tricky look-alike digits side by side (like messy 4s and 9s).",
+  },
+  io_next: {
+    title: "Next Example",
+    category: "Input",
+    what: "Steps forward to the next handwritten digit in the current list.",
+    why: "Quickly inspect how consistently the network handles different handwriting styles.",
+  },
+  io_digit_pick: {
+    title: "Filter by Digit (0–9)",
+    category: "Input",
+    what: "Shows only real examples of the digit you choose (or all digits together).",
+    why: "Great for testing a specific digit like '8' to see which parts confuse the network.",
+  },
+  io_draw_own: {
+    title: "Draw or Upload Your Own",
+    category: "Input",
+    what: "Opens the interactive Probe canvas so you can draw your own digit or upload an image.",
+    why: "Testing your own handwriting is the fastest way to understand what the network really learned.",
+  },
+  io_verdict: {
+    title: "Right or Wrong Check",
+    category: "Output",
+    what: "Compares the network's top guess against the true label of the input example.",
+    why: "During training, the loss shrinks by pushing mistakes like this toward the right answer.",
+  },
+  io_prob_bars: {
+    title: "Class Confidence Bars",
+    category: "Output",
+    what: "Shows how strongly the network favors each digit from 0 to 9 for this input.",
+    why: "A tall sage bar means high confidence; split bars mean the network is unsure between candidates.",
+    formula: "p_i = softmax(logits)_i = exp(z_i) / Σ exp(z_j)",
+  },
 };
 
 const FALLBACK_EXPLAINER = {

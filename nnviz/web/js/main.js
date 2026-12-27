@@ -7,6 +7,7 @@ import { NnvizTransport } from "./transport.js";
 import { GraphRenderer } from "./canvas/renderer.js";
 import { attachGlobalTooltips } from "./canvas/tooltips.js";
 import { createGuidedTourController, createTourCard } from "./guided_tour.js";
+import { createIOStage } from "./io_stage.js";
 import { createTimelinePanel } from "./panels/timeline.js";
 import { createInspectorPanel } from "./panels/inspector.js";
 import { createFeatureFilmPanel } from "./panels/feature_film.js";
@@ -32,6 +33,11 @@ const state = {
   liveLock: true,
   showMath: false,
   maxNeurons: 12,
+  examples: [],
+  exampleIndex: 0,
+  exampleDigit: null,
+  _probeCache: new Map(),
+  _probeSeq: 0,
   _playTimer: null,
   _toastTimer: null,
 };
@@ -62,6 +68,8 @@ const els = {
   tooltip: document.getElementById("dag-tooltip"),
   onboardingBanner: document.getElementById("onboarding-banner"),
   btnDismissOnboarding: document.getElementById("btn-dismiss-onboarding"),
+  ioInputHost: document.getElementById("io-input-host"),
+  ioOutputHost: document.getElementById("io-output-host"),
   tourCardHost: document.getElementById("tour-card-host"),
   canvasEmpty: document.getElementById("canvas-empty"),
   hudModel: document.getElementById("hud-model"),
@@ -193,6 +201,7 @@ function setActiveView(view) {
   if (!isGraph && tourController.isActive()) {
     tourController.stop();
   }
+  ioStage.setVisible(isGraph && !tourController.isActive() && state.examples.length > 0);
 
   updateActiveViewPanels();
 }
@@ -248,8 +257,105 @@ function toggleTour() {
   setActiveView("graph");
   els.btnTour.classList.add("is-active");
   els.btnTour.setAttribute("aria-pressed", "true");
+  ioStage.setVisible(false);
   tourCard.setVisible(true);
   tourController.start(state.meta.graph, state.stepData);
+}
+
+// ── Live Input -> Output Bookend Example Helpers ──────────────────────────────
+
+function currentExample() {
+  if (!state.examples.length) return null;
+  const idx = Math.max(0, Math.min(state.examples.length - 1, state.exampleIndex));
+  return state.examples[idx];
+}
+
+async function refreshExamplePrediction() {
+  const ex = currentExample();
+  if (!ex || !state.runId) {
+    ioStage.updatePrediction(null, { stepIdx: state.currentStepIdx, epoch: state.stepData?.epoch ?? 0 });
+    return;
+  }
+  const stepIdx = state.currentStepIdx;
+  const epoch = state.stepData?.epoch ?? 0;
+  const cacheKey = `${state.runId}::${stepIdx}::${ex.id}`;
+  if (state._probeCache.has(cacheKey)) {
+    ioStage.updatePrediction(state._probeCache.get(cacheKey), { stepIdx, epoch });
+    return;
+  }
+
+  const seq = ++state._probeSeq;
+  ioStage.setLoading(stepIdx);
+  try {
+    const res = await transport.probeStep(state.runId, stepIdx, { pixels: ex.pixels });
+    if (seq !== state._probeSeq) return;
+    state._probeCache.set(cacheKey, res);
+    if (state._probeCache.size > 120) {
+      const oldest = state._probeCache.keys().next().value;
+      state._probeCache.delete(oldest);
+    }
+    ioStage.updatePrediction(res, { stepIdx, epoch });
+  } catch (err) {
+    if (seq !== state._probeSeq) return;
+    ioStage.updatePrediction(null, { stepIdx, epoch, errorMessage: err.message });
+  }
+}
+
+async function loadExamples({ digit = state.exampleDigit, randomStart = true } = {}) {
+  state.exampleDigit = digit;
+  try {
+    const payload = await transport.getExamples({ digit, count: 40 });
+    if (!payload?.available || !Array.isArray(payload.examples) || payload.examples.length === 0) {
+      state.examples = [];
+      ioStage.updateExample(null);
+      ioStage.setVisible(false);
+      return;
+    }
+    state.examples = payload.examples;
+    state.exampleIndex = randomStart ? Math.floor(Math.random() * state.examples.length) : 0;
+    ioStage.updateExample(currentExample(), { position: state.exampleIndex, total: state.examples.length });
+    ioStage.setVisible(state.activeView === "graph" && !tourController.isActive());
+    refreshExamplePrediction();
+  } catch {
+    state.examples = [];
+    ioStage.setVisible(false);
+  }
+}
+
+async function shuffleExample() {
+  try {
+    const payload = await transport.getRandomExample({ digit: state.exampleDigit });
+    if (payload?.examples?.length > 0) {
+      const picked = payload.examples[0];
+      const existing = state.examples.findIndex((e) => e.id === picked.id);
+      if (existing >= 0) {
+        state.exampleIndex = existing;
+      } else {
+        state.examples.unshift(picked);
+        state.exampleIndex = 0;
+      }
+      ioStage.updateExample(currentExample(), { position: state.exampleIndex, total: state.examples.length });
+      refreshExamplePrediction();
+      return;
+    }
+  } catch {
+    // Fallback to local random pick
+  }
+  if (state.examples.length > 1) {
+    let next = Math.floor(Math.random() * state.examples.length);
+    if (next === state.exampleIndex) next = (next + 1) % state.examples.length;
+    state.exampleIndex = next;
+    ioStage.updateExample(currentExample(), { position: state.exampleIndex, total: state.examples.length });
+    refreshExamplePrediction();
+  }
+}
+
+function stepExample(delta) {
+  if (!state.examples.length) return;
+  const n = state.examples.length;
+  state.exampleIndex = (state.exampleIndex + delta + n) % n;
+  ioStage.updateExample(currentExample(), { position: state.exampleIndex, total: n });
+  refreshExamplePrediction();
 }
 
 // ── Instantiate Core Components ───────────────────────────────────────────────
@@ -284,6 +390,15 @@ const tourCard = createTourCard(els.tourCardHost, {
 });
 tourCard.setVisible(false);
 
+const ioStage = createIOStage(els.ioInputHost, els.ioOutputHost, {
+  onShuffle: () => shuffleExample(),
+  onPrev: () => stepExample(-1),
+  onNext: () => stepExample(1),
+  onDigitChange: (digit) => loadExamples({ digit, randomStart: true }),
+  onOpenProbe: () => setActiveView("probe"),
+});
+ioStage.setVisible(false);
+
 const tourController = createGuidedTourController({
   onStageChange: (stage, tourState) => {
     renderer.setTourStage(stage);
@@ -297,6 +412,7 @@ const tourController = createGuidedTourController({
   onExit: () => {
     renderer.setTourStage(null);
     tourCard.setVisible(false);
+    ioStage.setVisible(state.activeView === "graph" && state.examples.length > 0);
     els.btnTour.classList.remove("is-active");
     els.btnTour.setAttribute("aria-pressed", "false");
     renderer.fitGraph(false);
@@ -434,6 +550,7 @@ function applyStepData(stepIdx, stepData) {
   tourController.updateData?.(state.meta?.graph || null, stepData);
   updateInspector();
   updateActiveViewPanels();
+  refreshExamplePrediction();
 }
 
 async function loadStep(stepIdx) {
@@ -455,6 +572,7 @@ async function selectRun(runId) {
   state.stepData = null;
   els.runSelect.value = runId;
   transport.clearCache();
+  state._probeCache.clear();
 
   try {
     const meta = await transport.getRunMeta(runId);
@@ -608,6 +726,7 @@ async function boot() {
     populateRunSelect(runs);
     if (runs.length > 0) {
       await selectRun(runs[0].id);
+      await loadExamples({ randomStart: true });
     } else {
       setStatus("NO RUNS", "offline");
     }
