@@ -181,7 +181,7 @@ class NNVizServer:
                 prev = curr
                 payload = b"RLOD" + json_bytes({"ts": time.time(), "boot_id": self.boot_id})
                 try:
-                    await self.app.ws_hub.broadcast(payload)
+                    await self.app.ws_hub.broadcast_binary(payload)
                 except Exception:
                     pass
 

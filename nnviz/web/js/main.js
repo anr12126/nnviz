@@ -708,6 +708,8 @@ window.addEventListener("keydown", (evt) => {
 // ── Boot ──────────────────────────────────────────────────────────────────────
 
 async function boot() {
+  // Connect live WebSocket immediately so --reload works even while large runs load
+  transport.connectLive();
   inspectorPanel.update(null, null, null);
   timelinePanel.updateMeta({ timeline: [] });
   populateLayerSelect();
@@ -725,8 +727,6 @@ async function boot() {
   } catch {
     setStatus("OFFLINE", "offline");
   }
-
-  transport.connectLive();
 }
 
 boot();
