@@ -501,6 +501,8 @@ export function render({
   const viewPad = 140 / Math.max(0.05, zoom);
   const viewMinX = (Number(camera?.x) || 0) - (width * 0.5) / zoom - viewPad;
   const viewMaxX = (Number(camera?.x) || 0) + (width * 0.5) / zoom + viewPad;
+  const viewMinY = (Number(camera?.y) || 0) - (height * 0.5) / zoom - viewPad;
+  const viewMaxY = (Number(camera?.y) || 0) + (height * 0.5) / zoom + viewPad;
 
   // 1. Hairline connectors between layers (frustum-culled)
   for (const conn of scene.connections) {
@@ -515,7 +517,7 @@ export function render({
     const scaleMax = colorMode === "global" ? globalMax : layerMaxAbs(item.layer);
     drawLayerHeader(ctx, item, example, probeResult);
 
-    // Real weight lines behind neurons (bundle cleanly when zoomed way out for silky scrolling)
+    // Real weight lines behind neurons — batched by sign for silky 60fps even at Full scale
     if (item.edges.length > 0) {
       const isFocused = activeCell && activeCell.nodeIndex === item.index;
       if (!isFocused && zoom < 0.24 && item.edges.length > 48) {
@@ -529,10 +531,35 @@ export function render({
         ctx.lineTo(x2, item.centerY);
         ctx.stroke();
         ctx.globalAlpha = 1;
+      } else if (!isFocused && item.edges.length > 220) {
+        // Fast 2-path batching (positive slate / negative vermilion) eliminates per-edge stroke stalls
+        ctx.lineWidth = 0.75;
+        ctx.globalAlpha = 0.22;
+        ctx.strokeStyle = C.slate;
+        ctx.beginPath();
+        for (const e of item.edges) {
+          if (e.w < 0) continue;
+          if ((e.y1 < viewMinY && e.y2 < viewMinY) || (e.y1 > viewMaxY && e.y2 > viewMaxY)) continue;
+          ctx.moveTo(e.x1, e.y1);
+          ctx.lineTo(e.x2, e.y2);
+        }
+        ctx.stroke();
+
+        ctx.strokeStyle = C.vermilion;
+        ctx.beginPath();
+        for (const e of item.edges) {
+          if (e.w >= 0) continue;
+          if ((e.y1 < viewMinY && e.y2 < viewMinY) || (e.y1 > viewMaxY && e.y2 > viewMaxY)) continue;
+          ctx.moveTo(e.x1, e.y1);
+          ctx.lineTo(e.x2, e.y2);
+        }
+        ctx.stroke();
+        ctx.globalAlpha = 1;
       } else {
         let maxW = 0.01;
         for (const e of item.edges) maxW = Math.max(maxW, Math.abs(e.w));
         for (const e of item.edges) {
+          if ((e.y1 < viewMinY && e.y2 < viewMinY) || (e.y1 > viewMaxY && e.y2 > viewMaxY)) continue;
           const match =
             !isFocused ||
             (activeCell.kind === "neuron" && e.dstIdx === activeCell.idx) ||
@@ -693,6 +720,7 @@ export function render({
     const probs = Array.isArray(probeResult?.probs) ? probeResult.probs : null;
     const winnerIdx = item.op === "softmax" && probs ? probs.indexOf(Math.max(...probs)) : -1;
     for (const n of item.neurons) {
+      if (n.y + n.r < viewMinY || n.y - n.r > viewMaxY) continue;
       const isSel = activeCell?.nodeIndex === item.index && activeCell?.kind === "neuron" && activeCell?.idx === n.i;
       const isWin = item.op === "softmax" && n.i === winnerIdx;
       const f = item.op === "softmax"
@@ -779,18 +807,18 @@ export function render({
 
 function describeStep(layer, op) {
   switch (op) {
-    case "input": return { tag: "INPUT", desc: "The raw 28×28 handwritten digit enters as brightness numbers between 0 and 1." };
-    case "standardize": return { tag: "SCALE", desc: "Shifts and scales pixel brightness so training stays centered and steady." };
-    case "conv": return { tag: "CONV", desc: "Slides small learned weight filters across the image (or 3D channel stack) to detect edges and patterns." };
-    case "pool": return { tag: "POOL", desc: "Shrinks each feature map by keeping the strongest (max) or average value in each small window." };
-    case "activation": return { tag: "ACT", desc: "Applies a nonlinear rule (e.g. ReLU turns negative values into 0) so the network can learn curves and shapes." };
-    case "norm": return { tag: "NORM", desc: "Re-balances values around zero with consistent spread so learning stays smooth." };
-    case "dropout": return { tag: "DROP", desc: "Randomly silences neurons during training to prevent memorizing; kept off during evaluation." };
-    case "flatten": return { tag: "FLAT", desc: "Unrolls all 2D feature maps into one long list of numbers for the final decision layers." };
-    case "linear": return { tag: "LINEAR", desc: "Combines every incoming number with learned weights and adds a bias to form higher-level clues." };
-    case "head": return { tag: "LOGITS", desc: "Final raw score for each digit (0–9) before softmax. Higher score = stronger match." };
-    case "softmax": return { tag: "SOFTMAX", desc: "Converts raw logit scores into percentages (0–100%) that add up to 100%." };
-    default: return { tag: (layer?.op_kind || "STEP").toUpperCase(), desc: "Transforms the numbers from the previous step into the next stage." };
+    case "input": return { tag: "Input Image", desc: "The raw 28×28 handwritten digit enters as brightness numbers between 0 and 1." };
+    case "standardize": return { tag: "Standardize", desc: "Shifts and scales pixel brightness so training stays centered and steady." };
+    case "conv": return { tag: "Convolution", desc: "Slides small learned weight filters across the image (or 3D channel stack) to detect edges and patterns." };
+    case "pool": return { tag: "Pooling", desc: "Shrinks each feature map by keeping the strongest (max) or average value in each small window." };
+    case "activation": return { tag: layer?.module_type || "Activation", desc: "Applies a nonlinear rule (e.g. ReLU turns negative values into 0) so the network can learn curves and shapes." };
+    case "norm": return { tag: layer?.module_type || "Normalization", desc: "Re-balances values around zero with consistent spread so learning stays smooth." };
+    case "dropout": return { tag: layer?.module_type || "Dropout", desc: "Randomly silences neurons during training to prevent memorizing; kept off during evaluation." };
+    case "flatten": return { tag: "Flatten", desc: "Unrolls all 2D feature maps into one long list of numbers for the final decision layers." };
+    case "linear": return { tag: "Linear Layer", desc: "Combines every incoming number with learned weights and adds a bias to form higher-level clues." };
+    case "head": return { tag: "Output Logits (Before Softmax)", desc: "Final raw score for each digit (0–9) before softmax. Higher score = stronger match." };
+    case "softmax": return { tag: "Softmax Probabilities", desc: "Converts raw logit scores into percentages (0–100%) that add up to 100%." };
+    default: return { tag: layer?.module_type || layer?.op_kind || "Step", desc: "Transforms the numbers from the previous step into the next stage." };
   }
 }
 

@@ -131,12 +131,12 @@ export class GraphRenderer {
   focusLayer(index, immediate = false) {
     const item = this.scene?.items?.[index];
     if (!item) return;
-    const b = item.bounds || { x: item.x ?? 0, y: item.y ?? 0, w: item.w ?? 120, h: item.h ?? 120 };
-    const minX = b.minX ?? b.x ?? 0;
-    const minY = b.minY ?? b.y ?? 0;
-    const maxX = b.maxX ?? (minX + (b.w ?? 120));
-    const maxY = b.maxY ?? (minY + (b.h ?? 120));
-    this.camera.fitRect(minX, minY, maxX, maxY, 72, immediate, 18.0);
+    // WorldScene items are vertically centered around centerY=0 using [topY, botY]
+    const minX = item.x ?? 0;
+    const maxX = minX + (item.w ?? 120);
+    const minY = (Number.isFinite(item.topY) ? item.topY : -(item.h ?? 120) * 0.5) - 62;
+    const maxY = (Number.isFinite(item.botY) ? item.botY : (item.h ?? 120) * 0.5) + 36;
+    this.camera.fitRect(minX, minY, maxX, maxY, 64, immediate, 6.0);
     this._emitCamera();
   }
 
