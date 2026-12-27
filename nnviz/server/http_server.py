@@ -361,8 +361,11 @@ class NNVizServer:
 
         data = file_path.read_bytes() if method == "GET" else b""
         resp = _build_response(200, data, guess_mime(file_path))
-        if self.watch_web:
-            resp = resp.replace(b"\r\n\r\n", b"\r\nCache-Control: no-store\r\n\r\n", 1)
+        resp = resp.replace(
+            b"\r\n\r\n",
+            b"\r\nCache-Control: no-store, no-cache, must-revalidate\r\nPragma: no-cache\r\n\r\n",
+            1,
+        )
         return resp
 
 
