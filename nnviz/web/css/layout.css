@@ -16,12 +16,14 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 0 12px;
+  gap: 8px;
+  padding: 0 10px;
   background: var(--paper-elevated);
   border-bottom: 1px solid var(--rule);
   z-index: var(--z-header);
   min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
 }
 
 .header-left,
@@ -29,8 +31,9 @@
 .header-right {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
+  flex-shrink: 0;
 }
 
 .brand {
@@ -68,8 +71,8 @@
 
 .run-select {
   height: 26px;
-  max-width: 240px;
-  padding: 0 22px 0 8px;
+  max-width: 210px;
+  padding: 0 20px 0 8px;
   border: 1px solid var(--rule);
   border-radius: var(--radius-sm);
   background-color: var(--paper-cell);
@@ -153,9 +156,9 @@
 .seg-btn {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   height: 26px;
-  padding: 0 10px;
+  padding: 0 9px;
   border: none;
   border-right: 1px solid var(--rule);
   background: transparent;
@@ -187,6 +190,76 @@
   font-family: var(--font-mono);
   font-size: 9px;
   opacity: 0.55;
+}
+
+/* Guided Pass Tour button */
+.tour-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--sage);
+  border-radius: var(--radius-sm);
+  background: var(--sage-soft);
+  color: var(--sage);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.tour-btn:hover {
+  background: var(--sage);
+  color: var(--ink-inverse);
+}
+
+.tour-btn.is-active {
+  background: var(--sage);
+  color: var(--ink-inverse);
+}
+
+.tour-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+/* Neuron count slider chip */
+.slider-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 7px;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  background: var(--paper-cell);
+  white-space: nowrap;
+}
+
+.slider-label {
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  color: var(--ink-muted);
+}
+
+.neuron-slider {
+  width: 58px;
+  height: 14px;
+  accent-color: var(--slate);
+  cursor: pointer;
+}
+
+.slider-val {
+  min-width: 16px;
+  text-align: right;
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  font-weight: 600;
 }
 
 .seg-btn.is-active {
@@ -240,13 +313,20 @@
   color: var(--ink-inverse);
 }
 
+.icon-btn.is-math {
+  border-color: var(--ochre);
+  background: var(--ochre-soft);
+  color: var(--ink);
+  font-weight: 600;
+}
+
 .zoom-readout {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 46px;
+  min-width: 44px;
   height: 26px;
-  padding: 0 6px;
+  padding: 0 5px;
   border-top: 1px solid var(--rule);
   border-bottom: 1px solid var(--rule);
   background: var(--paper-cell);
@@ -353,7 +433,91 @@
   z-index: 2;
 }
 
-/* Subtle drafting-sheet HUD overlays on graph canvas */
+/* ── First-Visit Onboarding Banner ─────────────────────────────────────────── */
+.onboarding-banner {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: calc(var(--z-overlay) + 5);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: calc(100% - 24px);
+  padding: 5px 10px;
+  border: 1px solid var(--sage);
+  border-radius: var(--radius-sm);
+  background: var(--paper-cell);
+  color: var(--ink);
+  font-size: var(--text-xs);
+  line-height: 1.3;
+}
+
+.onboarding-banner.is-hidden {
+  display: none;
+}
+
+.onboarding-items {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.onboarding-tag {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--sage);
+  padding: 1px 5px;
+  border: 1px solid var(--sage);
+  background: var(--sage-soft);
+}
+
+.onboarding-step strong {
+  font-family: var(--font-mono);
+  color: var(--ink);
+}
+
+.onboarding-step em {
+  font-style: normal;
+  font-weight: 600;
+  color: var(--sage);
+}
+
+.onboarding-sep {
+  color: var(--rule-strong);
+}
+
+.onboarding-close {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 11px;
+  line-height: 1;
+  padding: 2px 4px;
+  cursor: pointer;
+}
+
+.onboarding-close:hover {
+  color: var(--ink);
+  border-color: var(--rule);
+  background: var(--paper-elevated);
+}
+
+/* ── Guided Pass Tour Floating Story Card Host ─────────────────────────────── */
+.tour-card-host {
+  position: absolute;
+  left: 50%;
+  bottom: 42px;
+  transform: translateX(-50%);
+  z-index: calc(var(--z-overlay) + 8);
+  max-width: min(680px, calc(100% - 28px));
+  pointer-events: auto;
+}
+
+/* Drafting-sheet HUD overlays on graph canvas */
 .canvas-hud {
   position: absolute;
   z-index: var(--z-overlay);
@@ -390,6 +554,11 @@
   font-size: var(--text-2xs);
   color: var(--ink-muted);
   font-variant-numeric: tabular-nums;
+  pointer-events: auto;
+}
+
+.hud-chip.is-interactive {
+  cursor: help;
 }
 
 .hud-chip strong {
@@ -459,20 +628,20 @@
   overflow-x: auto;
 }
 
-/* Hover Tooltip */
+/* ── 3-Part Beginner Drafting Tooltip Card ─────────────────────────────────── */
 .dag-tooltip {
-  position: absolute;
-  z-index: var(--z-tooltip);
+  position: fixed;
+  z-index: var(--z-modal);
   pointer-events: none;
-  min-width: 190px;
-  max-width: 280px;
-  padding: 8px 10px;
+  min-width: 210px;
+  max-width: 310px;
+  padding: 9px 11px;
   border: 1px solid var(--ink);
   border-radius: var(--radius-sm);
   background: var(--paper-cell);
   color: var(--ink);
   font-size: var(--text-xs);
-  line-height: 1.35;
+  line-height: 1.38;
   display: none;
 }
 
@@ -485,31 +654,77 @@
   align-items: baseline;
   justify-content: space-between;
   gap: 8px;
-  padding-bottom: 4px;
-  margin-bottom: 4px;
+  padding-bottom: 5px;
+  margin-bottom: 5px;
   border-bottom: 1px solid var(--rule);
 }
 
 .dag-tooltip .tt-title {
   font-family: var(--font-mono);
-  font-weight: 600;
+  font-weight: 700;
+  font-size: 11px;
   color: var(--ink);
   word-break: break-word;
 }
 
-.dag-tooltip .tt-kind {
+.dag-tooltip .tt-kind,
+.dag-tooltip .tt-cat {
   font-family: var(--font-mono);
-  font-size: var(--text-2xs);
+  font-size: 9px;
   text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--ink-faint);
+  letter-spacing: 0.06em;
+  color: var(--ink-muted);
+  background: var(--paper-elevated);
+  border: 1px solid var(--rule);
+  padding: 1px 4px;
   white-space: nowrap;
+}
+
+.dag-tooltip .tt-section {
+  margin-bottom: 5px;
+}
+
+.dag-tooltip .tt-section:last-child {
+  margin-bottom: 0;
+}
+
+.dag-tooltip .tt-section-label {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--ink-faint);
+  margin-bottom: 1px;
+}
+
+.dag-tooltip .tt-copy {
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  color: var(--ink);
+}
+
+.dag-tooltip .tt-copy.is-muted {
+  color: var(--ink-muted);
+}
+
+.dag-tooltip .tt-formula {
+  margin-top: 5px;
+  padding: 4px 6px;
+  border: 1px solid var(--rule);
+  background: var(--paper);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--slate);
 }
 
 .dag-tooltip .tt-rows {
   display: grid;
   grid-template-columns: auto 1fr;
   gap: 2px 10px;
+  margin-top: 5px;
+  padding-top: 4px;
+  border-top: 1px solid var(--rule-faint);
   font-family: var(--font-mono);
   font-size: var(--text-2xs);
   font-variant-numeric: tabular-nums;
@@ -583,23 +798,19 @@
 }
 
 /* Compact responsiveness */
-@media (max-width: 1120px) {
+@media (max-width: 1260px) {
   .brand-sub {
     display: none;
   }
   .run-select {
-    max-width: 160px;
+    max-width: 150px;
   }
-  .inspector-drawer {
-    flex: 0 0 280px;
-    width: 280px;
+  .slider-label {
+    display: none;
   }
 }
 
-@media (max-width: 860px) {
-  .flow-toggle-label {
-    display: none;
-  }
+@media (max-width: 960px) {
   .inspector-drawer {
     position: absolute;
     top: 0;

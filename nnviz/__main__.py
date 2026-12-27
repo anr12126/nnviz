@@ -3,8 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import shutil
+import socket
 import subprocess
 import sys
+import threading
+import time
+import webbrowser
 from pathlib import Path
 from typing import Optional
 
@@ -20,16 +25,85 @@ def _fmt_float(val: object, spec: str = ".4f") -> str:
         return str(val)
 
 
+def _find_app_browser() -> Optional[str]:
+    """Locate a Chromium-based browser supporting ``--app=<url>``."""
+    if sys.platform == "darwin":
+        candidates = [
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "/Applications/Chromium.app/Contents/MacOS/Chromium",
+            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+            "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+            str(Path.home() / "Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+        ]
+        for path in candidates:
+            if Path(path).is_file():
+                return path
+        names = ("google-chrome", "chromium", "chromium-browser", "microsoft-edge")
+    elif sys.platform == "win32":
+        names = ("chrome", "msedge", "chromium")
+    else:
+        names = ("google-chrome", "chromium", "chromium-browser", "microsoft-edge", "brave-browser")
+
+    for name in names:
+        found = shutil.which(name)
+        if found:
+            return found
+    return None
+
+
+def _open_app_window(url: str) -> bool:
+    """Open ``url`` in a standalone frameless browser window, falling back to default browser."""
+    browser = _find_app_browser()
+    if browser:
+        try:
+            subprocess.Popen(
+                [browser, f"--app={url}"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return True
+        except OSError:
+            pass
+    try:
+        return bool(webbrowser.open(url))
+    except Exception:
+        return False
+
+
+def _schedule_app_window(host: str, port: int) -> None:
+    """Wait briefly until the server accepts TCP connections, then open the app window."""
+    connect_host = "127.0.0.1" if host in ("0.0.0.0", "::", "") else host
+    url = f"http://{connect_host}:{port}/"
+
+    def _wait_and_open() -> None:
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            try:
+                with socket.create_connection((connect_host, port), timeout=0.25):
+                    break
+            except OSError:
+                time.sleep(0.05)
+        _open_app_window(url)
+
+    thread = threading.Thread(target=_wait_and_open, daemon=True)
+    thread.start()
+
+
 def _cmd_serve(args: argparse.Namespace) -> int:
     target = args.path_or_dir
     if target is None:
         default_runs = Path.cwd() / "runs"
         target = str(default_runs) if default_runs.is_dir() else str(Path.cwd())
+    use_app = bool(getattr(args, "app", False))
+    open_browser = not args.no_browser
+    if use_app and open_browser:
+        _schedule_app_window(args.host, args.port)
+        open_browser = False
     serve(
         target,
         host=args.host,
         port=args.port,
-        open_browser=not args.no_browser,
+        open_browser=open_browser,
     )
     return 0
 
@@ -128,6 +202,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_serve.add_argument("--host", default="127.0.0.1", help="Bind address (default: 127.0.0.1).")
     p_serve.add_argument("--port", type=int, default=8765, help="Bind port (default: 8765).")
     p_serve.add_argument("--no-browser", action="store_true", help="Do not open a browser window automatically.")
+    p_serve.add_argument(
+        "--app",
+        action="store_true",
+        help="Open in a standalone frameless browser app window (Chrome/Chromium/Edge), falling back to default browser.",
+    )
     p_serve.set_defaults(func=_cmd_serve)
 
     p_inspect = sub.add_parser("inspect", help="Print summary table for a .nnviz recording.")

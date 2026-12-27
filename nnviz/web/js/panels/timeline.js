@@ -244,22 +244,22 @@ export function createTimelinePanel(container, callbacks = {}) {
   root.className = 'nnviz-tl';
   root.innerHTML = `
     <div class="nnviz-tl-group">
-      <button type="button" class="nnviz-tl-btn" data-act="prev" title="Previous step (←)">
+      <button type="button" class="nnviz-tl-btn" data-act="prev" data-tip="panel_timeline_prev" title="Previous step (←)">
         <svg width="10" height="10" viewBox="0 0 10 10" fill="none"><path d="M7 1.5L3 5L7 8.5" stroke="currentColor" stroke-width="1.3"/></svg>
       </button>
-      <button type="button" class="nnviz-tl-btn" data-act="play" title="Play / Pause (Space)"></button>
-      <button type="button" class="nnviz-tl-btn" data-act="next" title="Next step (→)">
+      <button type="button" class="nnviz-tl-btn" data-act="play" data-tip="panel_timeline_play" title="Play / Pause (Space)"></button>
+      <button type="button" class="nnviz-tl-btn" data-act="next" data-tip="panel_timeline_next" title="Next step (→)">
         <svg width="10" height="10" viewBox="0 0 10 10" fill="none"><path d="M3 1.5L7 5L3 8.5" stroke="currentColor" stroke-width="1.3"/></svg>
       </button>
-      <select class="nnviz-tl-select" data-act="speed" title="Playback speed">
+      <select class="nnviz-tl-select" data-act="speed" data-tip="panel_timeline_speed" title="Playback speed">
         ${SPEEDS.map((s) => `<option value="${s}" ${s === 1 ? 'selected' : ''}>${s}×</option>`).join('')}
       </select>
     </div>
-    <div class="nnviz-tl-track-wrap" data-role="track">
+    <div class="nnviz-tl-track-wrap" data-role="track" data-tip="panel_timeline_scrubber">
       <canvas class="nnviz-tl-canvas"></canvas>
       <div class="nnviz-tl-legend">
-        <span class="leg-loss">LOSS</span>
-        <span class="leg-acc">ACC</span>
+        <span class="leg-loss">ERROR (LOSS)</span>
+        <span class="leg-acc">ACCURACY</span>
       </div>
     </div>
     <div class="nnviz-tl-readout">
@@ -272,15 +272,15 @@ export function createTimelinePanel(container, callbacks = {}) {
         <span class="nnviz-tl-metric-val" data-val="epoch">—</span>
       </div>
       <div class="nnviz-tl-metric">
-        <span class="nnviz-tl-metric-label">Loss</span>
+        <span class="nnviz-tl-metric-label">Error (Loss)</span>
         <span class="nnviz-tl-metric-val is-loss" data-val="loss">—</span>
       </div>
       <div class="nnviz-tl-metric">
-        <span class="nnviz-tl-metric-label" data-lbl="acc">Val</span>
+        <span class="nnviz-tl-metric-label" data-lbl="acc">Accuracy</span>
         <span class="nnviz-tl-metric-val is-acc" data-val="acc">—</span>
       </div>
     </div>
-    <button type="button" class="nnviz-tl-live-btn" data-act="live" title="Follow latest live step">
+    <button type="button" class="nnviz-tl-live-btn" data-act="live" data-tip="panel_timeline_live" title="Follow latest live step">
       <span class="dot"></span><span data-lbl="live">LIVE</span>
     </button>
   `;
@@ -362,13 +362,13 @@ export function createTimelinePanel(container, callbacks = {}) {
     valEpoch.textContent = epochVal != null ? String(epochVal) : '—';
     valLoss.textContent = fmtNum(lossVal, 3);
     if (valAccNum != null) {
-      lblAcc.textContent = 'Val';
+      lblAcc.textContent = 'Accuracy';
       valAcc.textContent = fmtAcc(valAccNum);
     } else if (trainAccNum != null) {
-      lblAcc.textContent = 'Trn';
+      lblAcc.textContent = 'Train Acc';
       valAcc.textContent = fmtAcc(trainAccNum);
     } else {
-      lblAcc.textContent = 'Acc';
+      lblAcc.textContent = 'Accuracy';
       valAcc.textContent = '—';
     }
 

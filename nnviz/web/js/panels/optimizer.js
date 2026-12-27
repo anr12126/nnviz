@@ -61,6 +61,12 @@ function injectStyles() {
       display: flex;
       gap: 10px;
     }
+    .nnviz-opt-hint {
+      padding: 4px 10px 0;
+      font-size: 10px;
+      color: var(--ink-faint, #8A8579);
+      line-height: 1.3;
+    }
     .nnviz-opt-body {
       padding: 10px;
     }
@@ -468,35 +474,38 @@ export function createOptimizerPanel(container, callbacks = {}) {
 
     root.innerHTML = `
       <div class="nnviz-opt-grid">
-        <div class="nnviz-opt-card is-wide">
+        <div class="nnviz-opt-card is-wide" data-tip="panel_optimizer_loss">
           <div class="nnviz-opt-head">
             <span class="nnviz-opt-title">Loss &amp; Accuracy Trajectory</span>
             <span class="nnviz-opt-sub">
-              <span class="nnviz-opt-leg"><i style="background:#C94A2E"></i>Loss</span>
+              <span class="nnviz-opt-leg"><i style="background:#C94A2E"></i>Error (Loss)</span>
               <span class="nnviz-opt-leg"><i style="background:#3D6B52"></i>Val Acc</span>
               <span class="nnviz-opt-leg"><i style="background:#2F5D8A"></i>Train Acc</span>
             </span>
           </div>
+          <div class="nnviz-opt-hint">Healthy: error curves smoothly down while accuracy climbs up toward 100%.</div>
           <div class="nnviz-opt-body"><canvas class="nnviz-opt-canvas" data-cvs="loss"></canvas></div>
         </div>
 
-        <div class="nnviz-opt-card">
+        <div class="nnviz-opt-card" data-tip="panel_optimizer_lr">
           <div class="nnviz-opt-head">
             <span class="nnviz-opt-title">Learning Rate Schedule</span>
             <span class="nnviz-opt-sub">${stepData?.lr != null ? `cur ${fmtCompact(stepData.lr)}` : ''}</span>
           </div>
+          <div class="nnviz-opt-hint">Step size for weight nudges. Too big bounces wildly; too small crawls.</div>
           <div class="nnviz-opt-body"><canvas class="nnviz-opt-canvas is-sm" data-cvs="lr"></canvas></div>
         </div>
 
-        <div class="nnviz-opt-card">
+        <div class="nnviz-opt-card" data-tip="panel_optimizer_dead">
           <div class="nnviz-opt-head">
-            <span class="nnviz-opt-title">Dead-ReLU % by Layer</span>
+            <span class="nnviz-opt-title">Asleep Neurons (Dead ReLU %)</span>
             <span class="nnviz-opt-sub">${curStep != null ? `Step ${curStep}` : ''}</span>
           </div>
+          <div class="nnviz-opt-hint">Healthy: mostly green (&lt;15%). High amber/red means neurons output 0 and stop learning.</div>
           <div class="nnviz-opt-body" data-slot="dead"></div>
         </div>
 
-        <div class="nnviz-opt-card is-wide">
+        <div class="nnviz-opt-card is-wide" data-tip="panel_optimizer_grad_bars">
           <div class="nnviz-opt-head">
             <span class="nnviz-opt-title">Per-Layer Gradient Norms (log₁₀ ||g||)</span>
             <span class="nnviz-opt-sub">
@@ -505,14 +514,16 @@ export function createOptimizerPanel(container, callbacks = {}) {
               <span class="nnviz-opt-leg"><i style="background:#C94A2E"></i>&gt;1.0 high</span>
             </span>
           </div>
+          <div class="nnviz-opt-hint">How strongly each layer learns. Click any bar to inspect that layer.</div>
           <div class="nnviz-opt-body" data-slot="grads"></div>
         </div>
 
-        <div class="nnviz-opt-card is-wide">
+        <div class="nnviz-opt-card is-wide" data-tip="panel_optimizer_table">
           <div class="nnviz-opt-head">
             <span class="nnviz-opt-title">Optimizer Telemetry Table</span>
             <span class="nnviz-opt-sub">${telRows.length} parameterized layers</span>
           </div>
+          <div class="nnviz-opt-hint">Per-layer strength (||w||), learning signal (||g||), Adam memory (||m||, ||v||), and nudge ratio (Δw/w).</div>
           <div class="nnviz-opt-table-wrap" data-slot="table"></div>
         </div>
       </div>

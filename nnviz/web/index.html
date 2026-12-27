@@ -19,12 +19,12 @@
 
         <div class="run-selector-wrap">
           <label for="run-select" class="sr-only">Select recording run</label>
-          <select id="run-select" class="run-select" title="Recorded .nnviz run">
+          <select id="run-select" class="run-select" data-tip="ui_run_select">
             <option value="">No runs loaded</option>
           </select>
         </div>
 
-        <span id="status-pill" class="status-pill is-offline" title="Connection status">
+        <span id="status-pill" class="status-pill is-offline" data-tip="ui_status">
           <span class="status-dot"></span>
           <span id="status-text">IDLE</span>
         </span>
@@ -32,38 +32,54 @@
 
       <nav class="header-center" aria-label="Workspace views">
         <div class="tab-group" role="tablist">
-          <button class="tab-btn is-active" data-view="graph" role="tab" aria-selected="true" title="Computation Graph (1)">
+          <button class="tab-btn is-active" data-view="graph" role="tab" aria-selected="true" data-tip="ui_tab_graph">
             Graph <span class="tab-key">1</span>
           </button>
-          <button class="tab-btn" data-view="features" role="tab" aria-selected="false" title="Feature Filmstrip (2)">
+          <button class="tab-btn" data-view="features" role="tab" aria-selected="false" data-tip="ui_tab_features">
             Features <span class="tab-key">2</span>
           </button>
-          <button class="tab-btn" data-view="optimizer" role="tab" aria-selected="false" title="Optimizer Telemetry (3)">
+          <button class="tab-btn" data-view="optimizer" role="tab" aria-selected="false" data-tip="ui_tab_optimizer">
             Optimizer <span class="tab-key">3</span>
           </button>
-          <button class="tab-btn" data-view="probe" role="tab" aria-selected="false" title="Interactive Input Probe (4)">
+          <button class="tab-btn" data-view="probe" role="tab" aria-selected="false" data-tip="ui_tab_probe">
             Probe <span class="tab-key">4</span>
           </button>
         </div>
+
+        <button id="btn-tour" class="tour-btn" type="button" data-tip="ui_tour_btn" aria-pressed="false">
+          <span class="tour-dot"></span>
+          Start Guided Tour
+          <span class="tab-key">T</span>
+        </button>
       </nav>
 
       <div class="header-right">
-        <div id="flow-controls" class="segmented" title="Edge flow visualization">
-          <button class="seg-btn is-active" data-flow="both" type="button">Both</button>
-          <button class="seg-btn" data-flow="forward" type="button">Fwd</button>
-          <button class="seg-btn" data-flow="gradients" type="button">Grad</button>
+        <button id="btn-math-toggle" class="icon-btn" type="button" data-tip="ui_math_toggle" aria-pressed="false">
+          Beginner
+        </button>
+
+        <div class="slider-chip" id="neuron-slider-wrap" data-tip="ui_neuron_slider">
+          <label for="neuron-slider" class="slider-label">Neurons</label>
+          <input id="neuron-slider" class="neuron-slider" type="range" min="4" max="32" step="2" value="12" />
+          <span id="neuron-slider-val" class="slider-val">12</span>
         </div>
 
-        <div id="zoom-controls" class="zoom-group" title="Zoom controls (wheel to zoom, drag to pan, R to fit)">
-          <button id="btn-zoom-out" class="icon-btn" type="button" title="Zoom out (−)">−</button>
+        <div id="flow-controls" class="segmented">
+          <button class="seg-btn is-active" data-flow="both" type="button" data-tip="ui_flow_both">Both</button>
+          <button class="seg-btn" data-flow="forward" type="button" data-tip="ui_flow_forward">Fwd</button>
+          <button class="seg-btn" data-flow="gradients" type="button" data-tip="ui_flow_gradients">Grad</button>
+        </div>
+
+        <div id="zoom-controls" class="zoom-group">
+          <button id="btn-zoom-out" class="icon-btn" type="button" data-tip="ui_zoom_out">−</button>
           <span id="zoom-readout" class="zoom-readout">100%</span>
-          <button id="btn-zoom-in" class="icon-btn" type="button" title="Zoom in (+)">+</button>
-          <button id="btn-zoom-fit" class="icon-btn" type="button" title="Fit graph to viewport (R)">Fit</button>
+          <button id="btn-zoom-in" class="icon-btn" type="button" data-tip="ui_zoom_in">+</button>
+          <button id="btn-zoom-fit" class="icon-btn" type="button" data-tip="ui_zoom_fit">Fit</button>
         </div>
 
         <div class="divider-v"></div>
 
-        <button id="btn-toggle-inspector" class="icon-btn is-active" type="button" title="Toggle Inspector panel (I)" aria-pressed="true">
+        <button id="btn-toggle-inspector" class="icon-btn is-active" type="button" data-tip="ui_toggle_inspector" aria-pressed="true">
           Inspector
         </button>
       </div>
@@ -78,21 +94,37 @@
             <canvas id="gl-canvas" class="canvas-layer"></canvas>
             <canvas id="dag-canvas" class="canvas-layer"></canvas>
 
+            <!-- First-visit Beginner Onboarding Banner -->
+            <div id="onboarding-banner" class="onboarding-banner" role="region" aria-label="Quick start guide">
+              <div class="onboarding-items">
+                <span class="onboarding-tag">START HERE</span>
+                <span class="onboarding-step"><strong>1.</strong> Click <em>Start Guided Tour</em></span>
+                <span class="onboarding-sep">·</span>
+                <span class="onboarding-step"><strong>2.</strong> Zoom in to see real neurons &amp; weights</span>
+                <span class="onboarding-sep">·</span>
+                <span class="onboarding-step"><strong>3.</strong> Hover over anything for plain-English help</span>
+              </div>
+              <button id="btn-dismiss-onboarding" class="onboarding-close" type="button" aria-label="Dismiss guide">✕</button>
+            </div>
+
             <div class="canvas-hud canvas-hud-tl">
-              <span class="hud-chip" id="hud-model">NO MODEL</span>
-              <span class="hud-chip" id="hud-lod">LOD <strong>MESO</strong></span>
+              <span class="hud-chip" id="hud-model" data-tip="ui_hud_model">NO MODEL</span>
+              <span class="hud-chip" id="hud-lod" data-tip="ui_hud_lod">LOD <strong>MESO</strong></span>
             </div>
 
             <div class="canvas-hud canvas-hud-bl">
-              <span class="hud-chip"><span class="legend-swatch slate"></span> Forward / +w</span>
-              <span class="hud-chip"><span class="legend-swatch vermilion"></span> Grad / −w</span>
-              <span class="hud-chip"><span class="legend-swatch ochre"></span> Act / Select</span>
-              <span class="hud-chip"><span class="legend-swatch sage"></span> Healthy / Skip</span>
+              <span class="hud-chip is-interactive" data-tip="ui_legend_slate"><span class="legend-swatch slate"></span> Forward / +w</span>
+              <span class="hud-chip is-interactive" data-tip="ui_legend_vermilion"><span class="legend-swatch vermilion"></span> Grad / −w</span>
+              <span class="hud-chip is-interactive" data-tip="ui_legend_ochre"><span class="legend-swatch ochre"></span> Act / Select</span>
+              <span class="hud-chip is-interactive" data-tip="ui_legend_sage"><span class="legend-swatch sage"></span> Healthy / Skip</span>
             </div>
 
             <div class="canvas-hud canvas-hud-br">
-              <span class="hud-chip" id="hud-render-mode">CANVAS2D</span>
+              <span class="hud-chip is-interactive" id="hud-render-mode" data-tip="ui_render_mode">CANVAS2D</span>
             </div>
+
+            <!-- Guided Pass Tour Floating Story Card -->
+            <div id="tour-card-host" class="tour-card-host"></div>
 
             <div id="canvas-empty" class="canvas-empty">
               <div class="empty-card">

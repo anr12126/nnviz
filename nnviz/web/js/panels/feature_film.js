@@ -467,11 +467,12 @@ export function createFeatureFilmPanel(container, callbacks = {}) {
     overlay.className = 'nnviz-film-modal';
     const st = computeStats(item.data);
     overlay.innerHTML = `
-      <div class="nnviz-film-modal-card">
+      <div class="nnviz-film-modal-card" data-tip="panel_features_modal">
         <div class="nnviz-film-modal-head">
           <div class="nnviz-film-modal-title">${item.title}</div>
           <button type="button" class="nnviz-film-modal-close">Close</button>
         </div>
+        <div style="font-size:10px;color:var(--ink-muted,#5A564D);margin-bottom:8px;">Brighter cells mark stronger responses; hover or press Esc to close.</div>
         <canvas class="nnviz-film-modal-canvas"></canvas>
         <div class="nnviz-film-modal-stats">
           <div class="nnviz-film-modal-stat"><span>Shape</span>${item.rows}×${item.cols}</div>
@@ -523,7 +524,7 @@ export function createFeatureFilmPanel(container, callbacks = {}) {
           <span class="nnviz-film-sub">${meta?.model_name || 'Model'} · ${stepText} · ${stageNodes.length} stages</span>
         </div>
         <div class="nnviz-film-controls">
-          <label>Channel
+          <label data-tip="panel_features_channel">Channel
             <select class="nnviz-film-select" data-act="ch">
               ${chOptions.map((c) => `<option value="${c}" ${c === state.channelFilter ? 'selected' : ''}>${c === 'all' ? 'All (grid)' : `Ch ${c}`}</option>`).join('')}
             </select>
@@ -535,8 +536,8 @@ export function createFeatureFilmPanel(container, callbacks = {}) {
           </div>
         </div>
       </div>
-      ${!hasImage && nodes.length > 0 ? `<div class="nnviz-film-banner">Non-image / dense MLP detected — displaying 2D weight matrix &amp; activation slices across stages.</div>` : ''}
-      <div class="nnviz-film-strip" data-role="strip"></div>
+      <div class="nnviz-film-banner">${!hasImage && nodes.length > 0 ? 'Dense layer view — showing weight &amp; activation slices across stages. Click any tile to enlarge.' : 'Stage-by-stage view: what patterns each layer noticed in the image. Click any tile to enlarge.'}</div>
+      <div class="nnviz-film-strip" data-role="strip" data-tip="panel_features_strip"></div>
     `;
 
     root.querySelector('[data-act="ch"]')?.addEventListener('change', (e) => {
@@ -589,7 +590,7 @@ export function createFeatureFilmPanel(container, callbacks = {}) {
       if (fmaps && fmaps.shape.length >= 3) {
         const chCount = Math.min(12, fmaps.shape.length === 4 ? fmaps.shape[1] : fmaps.shape[0]);
         const grp = document.createElement('div');
-        grp.innerHTML = `<div class="nnviz-film-group-label">Feature Maps (${chCount})</div><div class="nnviz-film-grid"></div>`;
+        grp.innerHTML = `<div class="nnviz-film-group-label">Feature Maps (${chCount}) — patterns noticed in image</div><div class="nnviz-film-grid"></div>`;
         const grid = grp.querySelector('.nnviz-film-grid');
         const chList = state.channelFilter === 'all'
           ? Array.from({ length: chCount }, (_, i) => i)
@@ -614,7 +615,7 @@ export function createFeatureFilmPanel(container, callbacks = {}) {
       if (weights && node.is_conv && weights.shape.length >= 3) {
         const kCount = Math.min(8, weights.shape[0]);
         const grp = document.createElement('div');
-        grp.innerHTML = `<div class="nnviz-film-group-label">Conv Kernels (${kCount})</div><div class="nnviz-film-grid"></div>`;
+        grp.innerHTML = `<div class="nnviz-film-group-label">Conv Kernels (${kCount}) — learned pattern detectors</div><div class="nnviz-film-grid"></div>`;
         const grid = grp.querySelector('.nnviz-film-grid');
         const kList = state.channelFilter === 'all'
           ? Array.from({ length: kCount }, (_, i) => i)

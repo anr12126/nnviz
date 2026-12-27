@@ -1,6 +1,8 @@
 // nnviz/web/js/panels/inspector.js
 // Right-side layer inspector drafting sheet: histograms, activation curve, dead-ReLU gauge, stats & Adam telemetry.
 
+import { getNodeSubtitle } from '../explainer.js';
+
 function injectStyles() {
   if (document.getElementById('nnviz-style-inspector')) return;
   const style = document.createElement('style');
@@ -56,6 +58,19 @@ function injectStyles() {
       font-weight: 600;
       color: var(--ink, #1C1B18);
       word-break: break-word;
+    }
+    .nnviz-insp-subtitle {
+      font-size: 11px;
+      color: var(--ink-muted, #5A564D);
+      margin-top: -2px;
+      margin-bottom: 7px;
+      line-height: 1.35;
+    }
+    .nnviz-insp-opt-note {
+      font-size: 10px;
+      color: var(--ink-faint, #8A8579);
+      margin-bottom: 5px;
+      line-height: 1.3;
     }
     .nnviz-insp-jump {
       flex-shrink: 0;
@@ -571,13 +586,15 @@ export function createInspectorPanel(container, callbacks = {}) {
 
     const actKind = detectActivation(nodeIr);
     const stepLabel = stepData?.step != null ? `Step ${stepData.step}` : '';
+    const subtitle = getNodeSubtitle(nodeIr);
 
     root.innerHTML = `
       <div class="nnviz-insp-header">
         <div class="nnviz-insp-title-row">
           <div class="nnviz-insp-name">${nodeIr.name || nodeIr.id}</div>
-          <button type="button" class="nnviz-insp-jump" data-act="probe" title="Open interactive probe">Probe →</button>
+          <button type="button" class="nnviz-insp-jump" data-act="probe" data-tip="panel_inspector_probe_btn" title="Open interactive probe">Probe →</button>
         </div>
+        ${subtitle ? `<div class="nnviz-insp-subtitle">${subtitle}</div>` : ''}
         <div class="nnviz-insp-tags">${tags.join('')}</div>
         <div class="nnviz-insp-meta-grid">
           <span class="nnviz-insp-meta-k">Params</span>
@@ -589,9 +606,9 @@ export function createInspectorPanel(container, callbacks = {}) {
         </div>
       </div>
       ${(deadPct != null || nodeIr.is_activation) ? `
-        <div class="nnviz-insp-section">
+        <div class="nnviz-insp-section" data-tip="panel_inspector_dead_relu">
           <div class="nnviz-insp-sec-head">
-            <span class="nnviz-insp-sec-title">Dead-ReLU Rate</span>
+            <span class="nnviz-insp-sec-title">Asleep Neurons (Dead ReLU)</span>
             <span class="nnviz-insp-sec-sub">${deadLabel}</span>
           </div>
           <div class="nnviz-insp-gauge">
@@ -600,7 +617,7 @@ export function createInspectorPanel(container, callbacks = {}) {
         </div>
       ` : ''}
       <div data-slot="plots"></div>
-      <div class="nnviz-insp-section">
+      <div class="nnviz-insp-section" data-tip="panel_inspector_stats">
         <div class="nnviz-insp-sec-head">
           <span class="nnviz-insp-sec-title">Summary Statistics</span>
           <span class="nnviz-insp-sec-sub">${stepLabel}</span>
@@ -628,6 +645,7 @@ export function createInspectorPanel(container, callbacks = {}) {
     const histSpecs = [
       {
         title: 'Weights',
+        tip: 'panel_inspector_hist_w',
         sub: wStats ? `− vermilion / + slate` : '',
         histKeys: ['w_hist', 'weight_hist', 'weights_hist'],
         rawKeys: ['w', 'weight', 'weights'],
@@ -637,6 +655,7 @@ export function createInspectorPanel(container, callbacks = {}) {
       },
       {
         title: 'Gradients',
+        tip: 'panel_inspector_hist_g',
         sub: gStats ? `L2 ${fmtCompact(gStats.l2)}` : '',
         histKeys: ['g_hist', 'grad_hist', 'grads_hist'],
         rawKeys: ['g', 'grad', 'grads'],
@@ -646,6 +665,7 @@ export function createInspectorPanel(container, callbacks = {}) {
       },
       {
         title: 'Activations',
+        tip: 'panel_inspector_hist_a',
         sub: aStats ? `μ ${fmtCompact(aStats.mean)}` : '',
         histKeys: ['a_hist', 'act_hist', 'acts_hist', 'activation_hist'],
         rawKeys: ['a', 'act', 'acts', 'activation'],
@@ -658,6 +678,7 @@ export function createInspectorPanel(container, callbacks = {}) {
     for (const spec of histSpecs) {
       const sec = document.createElement('div');
       sec.className = 'nnviz-insp-section';
+      sec.setAttribute('data-tip', spec.tip);
       const hist = getHistBins(nodeState, spec.histKeys, spec.rawKeys, spec.stats);
       sec.innerHTML = `
         <div class="nnviz-insp-sec-head">
@@ -684,6 +705,7 @@ export function createInspectorPanel(container, callbacks = {}) {
     if (actKind) {
       const sec = document.createElement('div');
       sec.className = 'nnviz-insp-section';
+      sec.setAttribute('data-tip', 'panel_inspector_act_curve');
       sec.innerHTML = `
         <div class="nnviz-insp-sec-head">
           <span class="nnviz-insp-sec-title">Activation Curve</span>
@@ -723,26 +745,27 @@ export function createInspectorPanel(container, callbacks = {}) {
     if (lr == null && mNorm == null && vNorm == null && updRatio == null) return '';
 
     return `
-      <div class="nnviz-insp-section">
+      <div class="nnviz-insp-section" data-tip="panel_inspector_opt">
         <div class="nnviz-insp-sec-head">
           <span class="nnviz-insp-sec-title">Optimizer State</span>
-          <span class="nnviz-insp-sec-sub">Adam / SGD</span>
+          <span class="nnviz-insp-sec-sub">How nudges are paced</span>
         </div>
+        <div class="nnviz-insp-opt-note">Adam m / v: memory of past gradient direction &amp; size</div>
         <div class="nnviz-insp-opt-grid">
           <div class="nnviz-insp-opt-cell">
-            <div class="nnviz-insp-opt-k">Learning Rate</div>
+            <div class="nnviz-insp-opt-k">Step Size (LR)</div>
             <div class="nnviz-insp-opt-v">${fmtCompact(lr)}</div>
           </div>
           <div class="nnviz-insp-opt-cell">
-            <div class="nnviz-insp-opt-k">Δw / w Ratio</div>
+            <div class="nnviz-insp-opt-k">Nudge Size (Δw/w)</div>
             <div class="nnviz-insp-opt-v">${fmtCompact(updRatio)}</div>
           </div>
           <div class="nnviz-insp-opt-cell">
-            <div class="nnviz-insp-opt-k">||m|| (1st mom)</div>
+            <div class="nnviz-insp-opt-k">Adam m (direction)</div>
             <div class="nnviz-insp-opt-v">${fmtCompact(mNorm)}</div>
           </div>
           <div class="nnviz-insp-opt-cell">
-            <div class="nnviz-insp-opt-k">||v|| (2nd mom)</div>
+            <div class="nnviz-insp-opt-k">Adam v (size)</div>
             <div class="nnviz-insp-opt-v">${fmtCompact(vNorm)}</div>
           </div>
         </div>

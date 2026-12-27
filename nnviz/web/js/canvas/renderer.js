@@ -1,6 +1,7 @@
 /**
  * Hybrid WebGL2 + DPR-scaled Canvas2D rendering engine with interactive pan/zoom,
- * semantic zoom LOD callbacks, hit-testing, and hover crosshair tooltip.
+ * semantic zoom LOD callbacks, neuron/weight detail hit-testing, hover crosshair
+ * 3-part beginner tooltips, and Guided Pass Tour spotlight support.
  */
 import { Camera } from "../camera.js";
 import { WeightAtlas } from "./weight_atlas.js";
@@ -16,6 +17,8 @@ export class GraphRenderer {
     onSelectNode,
     onCameraChange,
     onRenderMode,
+    maxNeurons = 12,
+    showMath = false,
   }) {
     this.container = container;
     this.glCanvas = glCanvas;
@@ -34,7 +37,13 @@ export class GraphRenderer {
     this.stepData = null;
     this.selectedNodeId = null;
     this.hovered = null;
+    this.hoveredDetail = null;
     this.flowMode = "both";
+    this.maxNeurons = maxNeurons;
+    this.showMath = Boolean(showMath);
+    this.tourStage = null;
+
+    this.tooltip.setShowMath?.(this.showMath);
 
     this._dpr = window.devicePixelRatio || 1;
     this._width = 800;
@@ -85,6 +94,28 @@ export class GraphRenderer {
     this.flowMode = mode;
   }
 
+  setShowMath(bool) {
+    this.showMath = Boolean(bool);
+    this.tooltip.setShowMath?.(this.showMath);
+  }
+
+  setMaxNeurons(n) {
+    const val = Math.round(Number(n) || 12);
+    this.maxNeurons = Math.max(4, Math.min(32, val));
+  }
+
+  setTourStage(stage) {
+    this.tourStage = stage || null;
+    if (this.tourStage) {
+      this.hovered = null;
+      this.hoveredDetail = null;
+      this.tooltip.hide();
+      if (this.tourStage.nodeId) {
+        this.focusNode(this.tourStage.nodeId, 2.1);
+      }
+    }
+  }
+
   fitGraph(immediate = false) {
     if (!this.graph?.nodes?.length) return;
     const b = this.dag.computeBounds(this.graph);
@@ -92,16 +123,20 @@ export class GraphRenderer {
     this._emitCamera();
   }
 
-  fitSelectedNode() {
-    if (!this.graph || !this.selectedNodeId) {
+  focusNode(nodeId, maxZoom = 2.4) {
+    if (!this.graph || !nodeId) {
       this.fitGraph(false);
       return;
     }
-    const node = this.graph.nodes.find((n) => n.id === this.selectedNodeId);
+    const node = this.graph.nodes.find((n) => n.id === nodeId);
     if (!node) return;
     const b = getNodeBox(node);
-    this.camera.fitRect(b.x, b.y, b.x + b.w, b.y + b.h, 120, false, 2.4);
+    this.camera.fitRect(b.x, b.y, b.x + b.w, b.y + b.h, 110, false, maxZoom);
     this._emitCamera();
+  }
+
+  fitSelectedNode() {
+    this.focusNode(this.selectedNodeId, 2.4);
   }
 
   zoomStep(factor) {
@@ -159,7 +194,7 @@ export class GraphRenderer {
     }
 
     this.dagCanvas.addEventListener("pointerdown", (evt) => {
-      if (evt.button !== 0) return;
+      if (evt.button !== 0 || this.tourStage) return;
       this.dagCanvas.setPointerCapture(evt.pointerId);
       const pos = this._getLocalPos(evt);
       this._isPanning = true;
@@ -169,6 +204,10 @@ export class GraphRenderer {
     });
 
     this.dagCanvas.addEventListener("pointermove", (evt) => {
+      if (this.tourStage) {
+        this.tooltip.hide();
+        return;
+      }
       const pos = this._getLocalPos(evt);
       this._pointerScreen = pos;
 
@@ -183,6 +222,32 @@ export class GraphRenderer {
       }
 
       const world = this.camera.screenToWorld(pos.x, pos.y);
+
+      // 1. Check neuron/weight detail inside zoomed-in Linear/MLP/Head layers FIRST
+      const detail = this.dag.hitTestDetail(
+        world.x,
+        world.y,
+        this.graph,
+        this.stepData,
+        this.camera.zoom,
+        this.maxNeurons
+      );
+      this.hoveredDetail = detail;
+
+      if (detail?.type === "neuron") {
+        this.hovered = null;
+        this.container.classList.add("is-hover-node");
+        this.tooltip.showNeuron?.(detail.node, detail.neuronInfo, pos.x, pos.y, this._width, this._height);
+        return;
+      }
+      if (detail?.type === "weight") {
+        this.hovered = null;
+        this.container.classList.add("is-hover-node");
+        this.tooltip.showWeight?.(detail.weightInfo, pos.x, pos.y, this._width, this._height);
+        return;
+      }
+
+      // 2. Fallback to node/edge hit-test
       const hit = this.dag.hitTest(this.graph, world.x, world.y, this.camera.zoom);
       this.hovered = hit;
 
@@ -228,17 +293,19 @@ export class GraphRenderer {
     this.dagCanvas.addEventListener("pointerleave", () => {
       this._pointerScreen = null;
       this.hovered = null;
+      this.hoveredDetail = null;
       this.container.classList.remove("is-hover-node");
       this.tooltip.hide();
     });
 
     this.dagCanvas.addEventListener("dblclick", () => {
-      this.fitGraph(false);
+      if (!this.tourStage) this.fitGraph(false);
     });
 
     this.dagCanvas.addEventListener(
       "wheel",
       (evt) => {
+        if (this.tourStage) return;
         evt.preventDefault();
         const pos = this._getLocalPos(evt);
         const factor = Math.exp(-evt.deltaY * 0.0014);
@@ -270,9 +337,13 @@ export class GraphRenderer {
           stepData: this.stepData,
           selectedNodeId: this.selectedNodeId,
           hovered: this.hovered,
+          hoveredDetail: this.hoveredDetail,
           flowMode: this.flowMode,
           timeSec: this._timeSec,
           pointerScreen: this._pointerScreen,
+          maxNeurons: this.maxNeurons,
+          showMath: this.showMath,
+          tourStage: this.tourStage,
         });
       }
 

@@ -1,10 +1,25 @@
 /**
  * Crisp drafting-paper DAG renderer with 3 semantic zoom LOD levels:
  *   Macro (< 0.65×)    : clean drafting boxes, branch lanes, arched skips, concise labels
- *   Meso  (0.65–1.6×)  : inline mini histograms, dead-ReLU badges, kernel previews, shapes
- *   Micro (> 1.6×)     : weight matrix heatmap tiles, conv filter grids, exact readouts
+ *   Meso  (0.65–1.6×)  : inline mini histograms, dead-ReLU badges, kernel previews, plain-English subtitles
+ *   Micro (> 1.6×)     : rich interactive op visuals (neuron webs, sliding conv window, pool, ReLU, norm,
+ *                        dropout, merge/skip) with individual neuron & weight hit-testing
+ *
+ * Also supports Guided Pass Tour spotlight overlay via `drawSpotlightStage`.
  */
 import { formatParamCount, formatSci, formatShape } from "../protocol.js";
+import { getNodeSubtitle } from "../explainer.js";
+import {
+  buildNeuronLayout,
+  drawNeuronWeb,
+  drawConvAnimation,
+  drawPoolAnimation,
+  drawActivationAnimation,
+  drawNormAnimation,
+  drawDropoutAnimation,
+  drawMergeAnimation,
+  drawSpotlightStage,
+} from "./op_visuals.js";
 
 const COLORS = {
   paper: "#F5F2EB",
@@ -41,6 +56,31 @@ export function getNodeBox(node) {
     };
   }
   return { x: 0, y: 0, w: 140, h: 72 };
+}
+
+function getMicroInnerBox(box) {
+  const pad = 6;
+  const top = 36;
+  return {
+    x: box.x + pad,
+    y: box.y + top,
+    w: Math.max(24, box.w - pad * 2),
+    h: Math.max(20, box.h - top - pad),
+  };
+}
+
+function classifyOpVisual(node) {
+  const kind = String(node?.op_kind || node?.module_type || "").toLowerCase();
+  if (node?.is_conv || kind.includes("conv")) return "conv";
+  if (node?.is_pool || kind.includes("pool")) return "pool";
+  if (node?.is_norm || kind.includes("norm")) return "norm";
+  if (kind.includes("dropout")) return "dropout";
+  if (node?.is_merge || kind === "add" || kind === "concat" || kind === "cat" || kind.includes("skip")) return "merge";
+  if (node?.is_activation || /relu|gelu|sigmoid|tanh|silu|elu|softmax/.test(kind)) return "activation";
+  if (node?.is_linear || node?.is_head || kind.includes("linear") || kind.includes("fc") || kind.includes("dense")) {
+    return "linear";
+  }
+  return "generic";
 }
 
 function getEdgePoints(edge, nodeMap) {
@@ -150,11 +190,95 @@ export class DagLayer {
     }
   }
 
+  /**
+   * Hit-test individual neurons and weight lines inside zoomed-in Linear/MLP/Head layers.
+   * Returns `{ type: "neuron"|"weight", node, neuronInfo|weightInfo, id }` or `null`.
+   */
+  hitTestDetail(wx, wy, graph, stepData, zoom, maxNeurons = 12) {
+    if (!graph?.nodes?.length || zoom <= 1.25) return null;
+    const nodesState = stepData?.nodes || {};
+
+    for (let i = graph.nodes.length - 1; i >= 0; i--) {
+      const node = graph.nodes[i];
+      if (classifyOpVisual(node) !== "linear") continue;
+
+      const box = getNodeBox(node);
+      if (wx < box.x || wx > box.x + box.w || wy < box.y || wy > box.y + box.h) continue;
+
+      const inner = getMicroInnerBox(box);
+      if (wx < inner.x || wx > inner.x + inner.w || wy < inner.y || wy > inner.y + inner.h) continue;
+
+      const nodeState = nodesState[node.id] || null;
+      const layout = buildNeuronLayout(node, nodeState, inner, maxNeurons);
+      if (!layout) continue;
+
+      const hitPad = Math.max(2, 4 / zoom);
+      // 1. Check neuron circles first (outputs then inputs)
+      for (const n of layout.outputs || []) {
+        if (Math.hypot(wx - n.x, wy - n.y) <= (n.r || 5) + hitPad) {
+          return {
+            type: "neuron",
+            id: `${node.id}:out:${n.index}`,
+            node,
+            neuronInfo: {
+              ...n,
+              side: "output",
+              role: "output",
+              shownIn: layout.shownIn,
+              totalIn: layout.totalIn,
+            },
+          };
+        }
+      }
+      for (const n of layout.inputs || []) {
+        if (Math.hypot(wx - n.x, wy - n.y) <= (n.r || 5) + hitPad) {
+          return {
+            type: "neuron",
+            id: `${node.id}:in:${n.index}`,
+            node,
+            neuronInfo: {
+              ...n,
+              side: "input",
+              role: "input",
+              shownOut: layout.shownOut,
+              totalOut: layout.totalOut,
+            },
+          };
+        }
+      }
+
+      // 2. Check weight connection lines
+      const edgeTol = Math.max(2.5, 5 / zoom);
+      let bestEdge = null;
+      let bestDist = edgeTol;
+      for (const e of layout.edges || []) {
+        const d = pointToSegmentDist(wx, wy, e.x1, e.y1, e.x2, e.y2);
+        if (d <= bestDist) {
+          bestDist = d;
+          bestEdge = e;
+        }
+      }
+      if (bestEdge) {
+        return {
+          type: "weight",
+          id: `${node.id}:w:${bestEdge.srcIdx}->${bestEdge.dstIdx}`,
+          node,
+          weightInfo: {
+            ...bestEdge,
+            srcLabel: bestEdge.srcLabel || `in[${bestEdge.srcIdx}]`,
+            dstLabel: bestEdge.dstLabel || `out[${bestEdge.dstIdx}]`,
+          },
+        };
+      }
+    }
+
+    return null;
+  }
+
   hitTest(graph, worldX, worldY, zoom) {
     if (!graph?.nodes?.length) return null;
     this._rebuildNodeMap(graph);
 
-    // Prefer nodes first (topmost/last drawn)
     for (let i = graph.nodes.length - 1; i >= 0; i--) {
       const node = graph.nodes[i];
       const b = getNodeBox(node);
@@ -163,7 +287,6 @@ export class DagLayer {
       }
     }
 
-    // Then edges within 8 screen px tolerance
     const tol = Math.max(4, 8 / Math.max(0.2, zoom));
     for (const edge of graph.edges || []) {
       const pts = getEdgePoints(edge, this._nodeMap);
@@ -194,9 +317,13 @@ export class DagLayer {
     stepData,
     selectedNodeId,
     hovered,
+    hoveredDetail,
     flowMode,
     timeSec,
     pointerScreen,
+    maxNeurons = 12,
+    showMath = false,
+    tourStage = null,
   }) {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, width, height);
@@ -214,24 +341,23 @@ export class DagLayer {
     const lod = camera.getLod();
     const nodesState = stepData?.nodes || {};
     const stepKey = stepData?.step ?? 0;
+    const tourNodeId = tourStage?.nodeId || null;
 
-    // Normalize gradient norms for edge thickness scaling
     let maxGrad = 1e-6;
     for (const ns of Object.values(nodesState)) {
       const g = ns?.g_stats?.l2;
       if (Number.isFinite(g) && g > maxGrad) maxGrad = g;
     }
 
-    // Transform to world space for vector drafting layer
     ctx.save();
     ctx.translate(width * 0.5, height * 0.5);
     ctx.scale(camera.zoom, camera.zoom);
     ctx.translate(-camera.x, -camera.y);
 
-    // 2. Branch lane hairlines (subtle horizontal grouping)
+    // 2. Branch lane hairlines
     this._drawBranchLanes(ctx, graph, lod);
 
-    // 3. Edges (forward / gradients / both + marching dashes)
+    // 3. Edges
     for (const edge of graph.edges || []) {
       const isHovered = hovered?.type === "edge" && hovered.id === `${edge.src}->${edge.dst}`;
       const isRelated =
@@ -245,22 +371,54 @@ export class DagLayer {
     // 4. Nodes
     for (const node of graph.nodes) {
       const box = getNodeBox(node);
-      // Frustum cull
       const tl = camera.worldToScreen(box.x, box.y);
       const br = camera.worldToScreen(box.x + box.w, box.y + box.h);
       if (br.x < -40 || tl.x > width + 40 || br.y < -40 || tl.y > height + 40) continue;
 
       const nodeState = nodesState[node.id] || null;
-      const isSelected = node.id === selectedNodeId;
-      const isHovered = hovered?.type === "node" && hovered.id === node.id;
+      const isSelected = node.id === selectedNodeId || node.id === tourNodeId;
+      const isHovered =
+        (hovered?.type === "node" && hovered.id === node.id) ||
+        (hoveredDetail?.node?.id === node.id);
+      const forceMicro = node.id === tourNodeId;
+      const activeDetail = hoveredDetail?.node?.id === node.id ? hoveredDetail : null;
 
-      this._drawNode(ctx, node, box, nodeState, stepKey, lod, isSelected, isHovered, camera, width, height);
+      this._drawNode(
+        ctx,
+        node,
+        box,
+        nodeState,
+        stepKey,
+        forceMicro ? "micro" : lod,
+        isSelected,
+        isHovered,
+        camera,
+        width,
+        height,
+        { maxNeurons, hoveredDetail: activeDetail, timeSec, flowMode, showMath }
+      );
     }
 
     ctx.restore();
 
-    // 5. Crisp hairline crosshair when hovering a node or edge
-    if (hovered && pointerScreen) {
+    // 5. Guided Pass Tour dimmed drafting veil + crisp animated spotlight stage
+    if (tourStage) {
+      ctx.save();
+      ctx.fillStyle = "rgba(245, 242, 235, 0.72)";
+      ctx.fillRect(0, 0, width, height);
+      ctx.restore();
+
+      const focusNode = tourStage.nodeId ? this._nodeMap.get(tourStage.nodeId) || null : null;
+      const focusState = focusNode ? nodesState[focusNode.id] || null : null;
+      drawSpotlightStage(ctx, width, height, tourStage, focusNode, focusState, stepData, {
+        timeSec,
+        showMath,
+      });
+      return;
+    }
+
+    // 6. Crisp hairline crosshair when hovering
+    if ((hovered || hoveredDetail) && pointerScreen) {
       this._drawCrosshair(ctx, pointerScreen.x, pointerScreen.y, width, height);
     }
   }
@@ -270,7 +428,6 @@ export class DagLayer {
     const screenStep = baseStep * camera.zoom;
     const minorStep = screenStep < 14 ? baseStep * 4 : baseStep;
     const pxMinor = minorStep * camera.zoom;
-
     if (pxMinor < 8) return;
 
     const topLeft = camera.screenToWorld(0, 0);
@@ -312,7 +469,6 @@ export class DagLayer {
         r.maxY = Math.max(r.maxY, box.y + box.h);
       }
     }
-
     if (groups.size === 0) return;
 
     ctx.save();
@@ -341,17 +497,14 @@ export class DagLayer {
     if (pts.length < 2) return;
     ctx.beginPath();
     ctx.moveTo(pts[0].x, pts[0].y);
-    if (isSkip && pts.length === 4) {
-      ctx.bezierCurveTo(pts[1].x, pts[1].y, pts[2].x, pts[2].y, pts[3].x, pts[3].y);
-      return;
-    }
-    if (pts.length === 4 && !isSkip) {
+    if (pts.length === 4) {
       ctx.bezierCurveTo(pts[1].x, pts[1].y, pts[2].x, pts[2].y, pts[3].x, pts[3].y);
       return;
     }
     for (let i = 1; i < pts.length; i++) {
       ctx.lineTo(pts[i].x, pts[i].y);
     }
+    void isSkip;
   }
 
   _drawArrowHead(ctx, pts, color, size) {
@@ -382,7 +535,6 @@ export class DagLayer {
     ctx.lineCap = "butt";
     ctx.lineJoin = "round";
 
-    // Forward base stroke
     if (flowMode === "forward" || flowMode === "both") {
       const fwdColor = isSkip ? COLORS.sage : COLORS.slate;
       ctx.strokeStyle = isHovered || isRelated ? fwdColor : isSkip ? "rgba(61,107,82,0.75)" : "rgba(47,93,138,0.62)";
@@ -392,7 +544,6 @@ export class DagLayer {
       ctx.stroke();
       ctx.setLineDash([]);
 
-      // Subtle forward marching dash
       ctx.strokeStyle = fwdColor;
       ctx.lineWidth = Math.max(1.0, baseW * 0.65);
       ctx.setLineDash([6, 18]);
@@ -404,7 +555,6 @@ export class DagLayer {
       this._drawArrowHead(ctx, pts, fwdColor, lod === "macro" ? 7 : 6);
     }
 
-    // Backward gradient overlay
     if (flowMode === "gradients" || flowMode === "both") {
       const gradAlpha = isHovered || isRelated ? 0.95 : flowMode === "gradients" ? 0.85 : 0.45 + gradRatio * 0.4;
       ctx.strokeStyle = `rgba(201, 74, 46, ${gradAlpha.toFixed(2)})`;
@@ -425,7 +575,6 @@ export class DagLayer {
       ctx.setLineDash([]);
     }
 
-    // Edge label in meso/micro for skip/concat
     if ((isSkip || kind === "concat" || isHovered) && lod !== "macro" && pts.length >= 2) {
       const mid = pts[Math.floor(pts.length / 2)];
       const label = isSkip ? "SKIP +" : kind === "concat" ? "CONCAT" : "";
@@ -444,24 +593,21 @@ export class DagLayer {
     ctx.restore();
   }
 
-  _drawNode(ctx, node, box, nodeState, stepKey, lod, isSelected, isHovered, camera, viewW, viewH) {
+  _drawNode(ctx, node, box, nodeState, stepKey, lod, isSelected, isHovered, camera, viewW, viewH, opts) {
     const accent = getAccentForNode(node);
     const { x, y, w, h } = box;
 
-    // Paper box fill (leave subtle cutout if WebGL2 draws inside micro tile)
     ctx.save();
-    ctx.fillStyle = isSelected ? COLORS.paperCell : COLORS.paperCell;
+    ctx.fillStyle = COLORS.paperCell;
     ctx.strokeStyle = isSelected ? COLORS.ochre : isHovered ? COLORS.ink : COLORS.ruleStrong;
     ctx.lineWidth = isSelected ? 2.0 : isHovered ? 1.5 : 1.0;
 
     ctx.fillRect(x, y, w, h);
     ctx.strokeRect(x, y, w, h);
 
-    // Top accent drafting rule (2px flat stripe)
     ctx.fillStyle = isSelected ? COLORS.ochre : accent;
     ctx.fillRect(x, y, w, Math.max(2.5, lod === "macro" ? 4 : 2.5));
 
-    // Selection corner registration ticks
     if (isSelected) {
       const tk = 6;
       ctx.strokeStyle = COLORS.ochre;
@@ -475,31 +621,30 @@ export class DagLayer {
     }
 
     if (lod === "macro") {
-      this._drawNodeMacro(ctx, node, box, nodeState, accent);
+      this._drawNodeMacro(ctx, node, box, nodeState);
     } else if (lod === "meso") {
       this._drawNodeMeso(ctx, node, box, nodeState, stepKey);
     } else {
-      this._drawNodeMicro(ctx, node, box, nodeState, stepKey, camera, viewW, viewH);
+      this._drawNodeMicro(ctx, node, box, nodeState, stepKey, camera, viewW, viewH, opts);
     }
 
     ctx.restore();
   }
 
-  _drawNodeMacro(ctx, node, box, nodeState, accent) {
+  _drawNodeMacro(ctx, node, box, nodeState) {
     const { x, y, w, h } = box;
     ctx.fillStyle = COLORS.ink;
     ctx.font = `600 12px ${FONT_MONO}`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     const label = node.name || node.op_kind || node.id;
-    ctx.fillText(label.length > 16 ? `${label.slice(0, 15)}…` : label, x + w * 0.5, y + h * 0.44);
+    ctx.fillText(label.length > 16 ? `${label.slice(0, 15)}…` : label, x + w * 0.5, y + h * 0.42);
 
     ctx.fillStyle = COLORS.inkMuted;
-    ctx.font = `500 10px ${FONT_MONO}`;
-    const sub = node.op_kind ? node.op_kind.toUpperCase() : "";
-    ctx.fillText(sub, x + w * 0.5, y + h * 0.72);
+    ctx.font = `500 9.5px ${FONT_SANS}`;
+    const sub = getNodeSubtitle(node) || (node.op_kind ? node.op_kind.toUpperCase() : "");
+    ctx.fillText(sub.length > 26 ? `${sub.slice(0, 25)}…` : sub, x + w * 0.5, y + h * 0.72);
 
-    // Dead-ReLU dot warning at macro scale
     const dead = nodeState?.dead_relu_pct;
     if (Number.isFinite(dead) && dead > 25) {
       ctx.fillStyle = COLORS.vermilion;
@@ -507,7 +652,6 @@ export class DagLayer {
       ctx.arc(x + w - 9, y + 10, 4, 0, Math.PI * 2);
       ctx.fill();
     }
-    void accent;
   }
 
   _drawNodeMeso(ctx, node, box, nodeState, stepKey) {
@@ -520,48 +664,57 @@ export class DagLayer {
     ctx.textAlign = "left";
     ctx.textBaseline = "top";
     const title = node.name || node.id;
-    ctx.fillText(title.length > 18 ? `${title.slice(0, 17)}…` : title, x + pad, y + 6);
+    ctx.fillText(title.length > 18 ? `${title.slice(0, 17)}…` : title, x + pad, y + 5);
 
-    // Param count / op tag right-aligned
     ctx.fillStyle = COLORS.inkFaint;
     ctx.font = `500 9px ${FONT_MONO}`;
     ctx.textAlign = "right";
     const rightTag = node.params > 0 ? formatParamCount(node.params) : (node.op_kind || "").toUpperCase();
-    ctx.fillText(rightTag, x + w - pad, y + 7);
+    ctx.fillText(rightTag, x + w - pad, y + 6);
 
-    // Hairline divider under header
+    // Plain-English subtitle right under layer name
+    const subtitle = getNodeSubtitle(node);
+    if (subtitle) {
+      ctx.fillStyle = COLORS.inkMuted;
+      ctx.font = `400 8px ${FONT_SANS}`;
+      ctx.textAlign = "left";
+      ctx.textBaseline = "top";
+      ctx.fillText(subtitle.length > 29 ? `${subtitle.slice(0, 28)}…` : subtitle, x + pad, y + 18);
+    }
+
+    // Hairline divider
     ctx.strokeStyle = COLORS.ruleFaint;
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.moveTo(x + pad, y + 20);
-    ctx.lineTo(x + w - pad, y + 20);
+    ctx.moveTo(x + pad, y + 29);
+    ctx.lineTo(x + w - pad, y + 29);
     ctx.stroke();
 
     // Shape callout
     const outShape = node.output_shapes?.[0] ?? node.output_shape;
     ctx.fillStyle = COLORS.inkMuted;
-    ctx.font = `500 9px ${FONT_MONO}`;
+    ctx.font = `500 8.5px ${FONT_MONO}`;
     ctx.textAlign = "left";
-    if (outShape) {
-      ctx.fillText(formatShape(outShape), x + pad, y + 24);
+    if (outShape && h >= 68) {
+      ctx.fillText(formatShape(outShape), x + pad, y + 32);
     }
 
     // Dead-ReLU badge
     const dead = nodeState?.dead_relu_pct;
     if (Number.isFinite(dead) && (node.is_activation || dead > 0)) {
       const bad = dead > 25;
-      const badgeText = `${dead.toFixed(0)}% dead`;
+      const badgeText = `${dead.toFixed(0)}% asleep`;
       const bw = Math.min(w - pad * 2, ctx.measureText(badgeText).width + 8);
       ctx.fillStyle = bad ? COLORS.vermilionSoft : COLORS.sageSoft;
-      ctx.fillRect(x + w - pad - bw, y + 22, bw, 12);
+      ctx.fillRect(x + w - pad - bw, y + 31, bw, 11);
       ctx.fillStyle = bad ? COLORS.vermilion : COLORS.sage;
       ctx.textAlign = "right";
-      ctx.fillText(badgeText, x + w - pad - 4, y + 24);
+      ctx.fillText(badgeText, x + w - pad - 4, y + 32);
     }
 
     // Inline mini histogram or kernel preview
-    const plotY = y + 38;
-    const plotH = Math.max(14, h - 46);
+    const plotY = y + 45;
+    const plotH = Math.max(12, h - 52);
     const plotW = w - pad * 2;
     if (plotH >= 14 && plotW >= 32) {
       const wHist = findBlob(nodeState, ["w_hist", "weight_hist"]);
@@ -569,8 +722,7 @@ export class DagLayer {
       const aHist = findBlob(nodeState, ["a_hist", "act_hist"]);
       const wData = findBlob(nodeState, ["weight", "weight_sample", "w", "weights", "w_sample", "kernel"]);
 
-      if (wData && (node.is_conv || node.is_linear) && plotH >= 22) {
-        // Split well: mini kernel/weight preview on left, histogram on right
+      if (wData && (node.is_conv || node.is_linear) && plotH >= 20) {
         const thumbW = Math.min(plotW * 0.42, plotH * 1.4);
         this._drawWeightPreview(ctx, `${node.id}:w:${stepKey}`, wData, x + pad, plotY, thumbW, plotH, "diverging");
         const histX = x + pad + thumbW + 5;
@@ -582,11 +734,10 @@ export class DagLayer {
         const chosen = aHist?.data ? [aHist.data, COLORS.ochre] : wHist?.data ? [wHist.data, COLORS.slate] : [gHist.data, COLORS.vermilion];
         this._drawMiniHistogram(ctx, chosen[0], x + pad, plotY, plotW, plotH, chosen[1]);
       } else {
-        // Clean baseline readout
         ctx.strokeStyle = COLORS.rule;
         ctx.strokeRect(x + pad, plotY, plotW, plotH);
         ctx.fillStyle = COLORS.inkFaint;
-        ctx.font = `500 8.5px ${FONT_MONO}`;
+        ctx.font = `500 8px ${FONT_MONO}`;
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
         ctx.fillText(node.op_kind || "layer", x + w * 0.5, plotY + plotH * 0.5);
@@ -594,124 +745,134 @@ export class DagLayer {
     }
   }
 
-  _drawNodeMicro(ctx, node, box, nodeState, stepKey, camera, viewW, viewH) {
+  _drawNodeMicro(ctx, node, box, nodeState, stepKey, camera, viewW, viewH, opts = {}) {
     const { x, y, w, h } = box;
     const pad = 6;
+    const { maxNeurons = 12, hoveredDetail = null, timeSec = 0, flowMode = "both", showMath = false } = opts;
 
     // Header
     ctx.fillStyle = COLORS.ink;
-    ctx.font = `700 9.5px ${FONT_MONO}`;
+    ctx.font = `700 9px ${FONT_MONO}`;
     ctx.textAlign = "left";
     ctx.textBaseline = "top";
-    ctx.fillText(node.name || node.id, x + pad, y + 5);
+    ctx.fillText(node.name || node.id, x + pad, y + 4);
 
     ctx.fillStyle = COLORS.inkMuted;
-    ctx.font = `500 8px ${FONT_MONO}`;
+    ctx.font = `500 7.5px ${FONT_MONO}`;
     ctx.textAlign = "right";
     const meta = [node.op_kind, node.params > 0 ? formatParamCount(node.params) : ""].filter(Boolean).join(" · ");
-    ctx.fillText(meta, x + w - pad, y + 6);
+    ctx.fillText(meta, x + w - pad, y + 5);
+
+    // Plain-English subtitle
+    const subtitle = getNodeSubtitle(node);
+    ctx.fillStyle = COLORS.inkMuted;
+    ctx.font = `400 7px ${FONT_SANS}`;
+    ctx.textAlign = "left";
+    if (subtitle) {
+      ctx.fillText(subtitle.length > 34 ? `${subtitle.slice(0, 33)}…` : subtitle, x + pad, y + 15);
+    }
 
     ctx.strokeStyle = COLORS.rule;
     ctx.lineWidth = 0.75;
     ctx.beginPath();
-    ctx.moveTo(x + pad, y + 17);
-    ctx.lineTo(x + w - pad, y + 17);
+    ctx.moveTo(x + pad, y + 25);
+    ctx.lineTo(x + w - pad, y + 25);
     ctx.stroke();
 
-    // Exact numeric telemetry strip
+    // Compact numeric strip (shown concisely in micro mode)
     const wL2 = nodeState?.w_stats?.l2;
     const gL2 = nodeState?.g_stats?.l2;
-    const aMean = nodeState?.a_stats?.mean;
     const dead = nodeState?.dead_relu_pct;
-
-    ctx.font = `500 7.5px ${FONT_MONO}`;
+    ctx.font = `500 6.8px ${FONT_MONO}`;
     ctx.textAlign = "left";
     let statX = x + pad;
-    const statY = y + 20;
+    const statY = y + 27;
     if (Number.isFinite(wL2)) {
       ctx.fillStyle = COLORS.slate;
-      ctx.fillText(`‖w‖${formatSci(wL2, 1)}`, statX, statY);
+      ctx.fillText(showMath ? `‖w‖${formatSci(wL2, 1)}` : `w:${formatSci(wL2, 1)}`, statX, statY);
       statX += 46;
     }
     if (Number.isFinite(gL2)) {
       ctx.fillStyle = COLORS.vermilion;
-      ctx.fillText(`‖g‖${formatSci(gL2, 1)}`, statX, statY);
+      ctx.fillText(showMath ? `‖g‖${formatSci(gL2, 1)}` : `g:${formatSci(gL2, 1)}`, statX, statY);
       statX += 46;
     }
     if (Number.isFinite(dead)) {
       ctx.fillStyle = dead > 25 ? COLORS.vermilion : COLORS.sage;
-      ctx.fillText(`d:${dead.toFixed(0)}%`, statX, statY);
-    } else if (Number.isFinite(aMean)) {
-      ctx.fillStyle = COLORS.ochre;
-      ctx.fillText(`μ:${formatSci(aMean, 1)}`, statX, statY);
+      ctx.fillText(`${dead.toFixed(0)}% asleep`, statX, statY);
     }
 
-    // Main micro visual area: detailed weight heatmap / conv filter grid / act histogram
-    const bodyY = y + 31;
-    const bodyH = Math.max(18, h - 37);
-    const bodyW = w - pad * 2;
-    const wBlob = findBlob(nodeState, ["weight", "weight_sample", "w", "weights", "w_sample", "kernel"]);
-    const aBlob = findBlob(nodeState, ["act", "act_sample", "feature_maps", "fmaps", "a", "acts", "a_sample"]);
-    const wHist = findBlob(nodeState, ["w_hist", "weight_hist"]);
-    const aHist = findBlob(nodeState, ["a_hist", "act_hist"]);
+    // Inner animated beginner visual well
+    const inner = getMicroInnerBox(box);
+    ctx.fillStyle = COLORS.paper;
+    ctx.fillRect(inner.x, inner.y, inner.w, inner.h);
+    ctx.strokeStyle = COLORS.rule;
+    ctx.lineWidth = 0.75;
+    ctx.strokeRect(inner.x, inner.y, inner.w, inner.h);
 
-    if (wBlob) {
-      const dims = inferMatrixDims(wBlob.data.length, wBlob.shape);
-      // Try WebGL2 accelerated tile blit beneath the crisp Canvas2D frame
-      const tl = camera.worldToScreen(x + pad, bodyY);
-      const sw = bodyW * camera.zoom;
-      const sh = bodyH * camera.zoom;
-      let drewGl = false;
-      if (this.atlas?.gl) {
-        drewGl = this.atlas.drawGlTile(
-          `${node.id}:micro-w:${stepKey}`,
-          wBlob.data,
-          dims.rows,
-          dims.cols,
-          tl.x,
-          tl.y,
-          sw,
-          sh,
-          viewW,
-          viewH,
-          "diverging"
-        );
-      }
-      if (drewGl) {
-        // Punch through paper fill so WebGL2 tile shows through cleanly
-        ctx.clearRect(x + pad, bodyY, bodyW, bodyH);
-      } else {
-        this._drawWeightPreview(ctx, `${node.id}:micro-w:${stepKey}`, wBlob, x + pad, bodyY, bodyW, bodyH, "diverging");
-      }
-      ctx.strokeStyle = COLORS.ruleStrong;
-      ctx.lineWidth = 0.75;
-      ctx.strokeRect(x + pad, bodyY, bodyW, bodyH);
-    } else if (aBlob) {
-      this._drawWeightPreview(ctx, `${node.id}:micro-a:${stepKey}`, aBlob, x + pad, bodyY, bodyW, bodyH, "sequential");
-      ctx.strokeStyle = COLORS.ruleStrong;
-      ctx.lineWidth = 0.75;
-      ctx.strokeRect(x + pad, bodyY, bodyW, bodyH);
-    } else if (aHist?.data || wHist?.data) {
-      this._drawMiniHistogram(
-        ctx,
-        aHist?.data || wHist?.data,
-        x + pad,
-        bodyY,
-        bodyW,
-        bodyH,
-        aHist?.data ? COLORS.ochre : COLORS.slate
-      );
+    const visualKind = classifyOpVisual(node);
+    const visualOpts = { maxNeurons, hoveredDetail, timeSec, flowMode, showMath };
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(inner.x + 1, inner.y + 1, Math.max(1, inner.w - 2), Math.max(1, inner.h - 2));
+    ctx.clip();
+
+    if (visualKind === "linear") {
+      drawNeuronWeb(ctx, node, nodeState, inner, visualOpts);
+    } else if (visualKind === "conv") {
+      drawConvAnimation(ctx, node, nodeState, inner, visualOpts);
+    } else if (visualKind === "pool") {
+      drawPoolAnimation(ctx, node, nodeState, inner, visualOpts);
+    } else if (visualKind === "activation") {
+      drawActivationAnimation(ctx, node, nodeState, inner, visualOpts);
+    } else if (visualKind === "norm") {
+      drawNormAnimation(ctx, node, nodeState, inner, visualOpts);
+    } else if (visualKind === "dropout") {
+      drawDropoutAnimation(ctx, node, nodeState, inner, visualOpts);
+    } else if (visualKind === "merge") {
+      drawMergeAnimation(ctx, node, nodeState, inner, visualOpts);
     } else {
-      ctx.fillStyle = COLORS.paper;
-      ctx.fillRect(x + pad, bodyY, bodyW, bodyH);
-      ctx.strokeStyle = COLORS.rule;
-      ctx.strokeRect(x + pad, bodyY, bodyW, bodyH);
-      ctx.fillStyle = COLORS.inkFaint;
-      ctx.font = `500 8px ${FONT_MONO}`;
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillText(formatShape(node.output_shapes?.[0]), x + w * 0.5, bodyY + bodyH * 0.5);
+      // Fallback: WebGL2 or Canvas2D weight/activation heatmap or histogram
+      const wBlob = findBlob(nodeState, ["weight", "weight_sample", "w", "weights", "w_sample", "kernel"]);
+      const aBlob = findBlob(nodeState, ["act", "act_sample", "feature_maps", "fmaps", "a", "acts", "a_sample"]);
+      const aHist = findBlob(nodeState, ["a_hist", "act_hist"]);
+      const wHist = findBlob(nodeState, ["w_hist", "weight_hist"]);
+
+      if (wBlob) {
+        const dims = inferMatrixDims(wBlob.data.length, wBlob.shape);
+        const tl = camera.worldToScreen(inner.x, inner.y);
+        const drewGl = this.atlas?.gl
+          ? this.atlas.drawGlTile(
+              `${node.id}:micro-w:${stepKey}`,
+              wBlob.data,
+              dims.rows,
+              dims.cols,
+              tl.x,
+              tl.y,
+              inner.w * camera.zoom,
+              inner.h * camera.zoom,
+              viewW,
+              viewH,
+              "diverging"
+            )
+          : false;
+        if (drewGl) ctx.clearRect(inner.x, inner.y, inner.w, inner.h);
+        else this._drawWeightPreview(ctx, `${node.id}:micro-w:${stepKey}`, wBlob, inner.x, inner.y, inner.w, inner.h, "diverging");
+      } else if (aBlob) {
+        this._drawWeightPreview(ctx, `${node.id}:micro-a:${stepKey}`, aBlob, inner.x, inner.y, inner.w, inner.h, "sequential");
+      } else if (aHist?.data || wHist?.data) {
+        this._drawMiniHistogram(ctx, aHist?.data || wHist?.data, inner.x, inner.y, inner.w, inner.h, aHist?.data ? COLORS.ochre : COLORS.slate);
+      } else {
+        ctx.fillStyle = COLORS.inkFaint;
+        ctx.font = `500 8px ${FONT_MONO}`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(formatShape(node.output_shapes?.[0]) || subtitle, inner.x + inner.w * 0.5, inner.y + inner.h * 0.5);
+      }
     }
+
+    ctx.restore();
   }
 
   _drawWeightPreview(ctx, cacheKey, blob, x, y, w, h, palette) {
@@ -772,11 +933,9 @@ function inferMatrixDims(len, shape) {
     const last = Math.max(1, shape[shape.length - 1]);
     const prev = Math.max(1, shape[shape.length - 2]);
     if (shape.length === 2 && last * prev === len) {
-      // Cap extreme aspect ratios for preview tiles
       if (last <= 256 && prev <= 256) return { rows: prev, cols: last };
     }
     if (shape.length === 3) {
-      // Spatial feature maps [C, H, W] -> tile into near-square grid
       const c = Math.max(1, shape[0]);
       const fh = Math.max(1, shape[1]);
       const fw = Math.max(1, shape[2]);
@@ -787,7 +946,6 @@ function inferMatrixDims(len, shape) {
       }
     }
     if (shape.length === 4) {
-      // Conv kernel [out, in, kh, kw] -> tile filters into near-square grid
       const kh = shape[2];
       const kw = shape[3];
       const count = Math.max(1, Math.floor(len / (kh * kw)));

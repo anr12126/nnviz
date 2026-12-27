@@ -1,15 +1,19 @@
 /**
- * nnviz Web Application Controller.
+ * nnviz Web Application Controller (v0.2 beginner-first interactive visual mode).
  * Zero-build pure ES modules integrating REST/WS transport, hybrid WebGL2/Canvas2D
- * DAG renderer, and all 5 UI panels.
+ * DAG renderer, Guided Pass Tour, 3-part plain-English tooltips, and all 5 panels.
  */
 import { NnvizTransport } from "./transport.js";
 import { GraphRenderer } from "./canvas/renderer.js";
+import { attachGlobalTooltips } from "./canvas/tooltips.js";
+import { createGuidedTourController, createTourCard } from "./guided_tour.js";
 import { createTimelinePanel } from "./panels/timeline.js";
 import { createInspectorPanel } from "./panels/inspector.js";
 import { createFeatureFilmPanel } from "./panels/feature_film.js";
 import { createOptimizerPanel } from "./panels/optimizer.js";
 import { createProbePanel } from "./panels/probe.js";
+
+const ONBOARDING_KEY = "nnviz_onboarding_dismissed_v2";
 
 const state = {
   runs: [],
@@ -26,6 +30,8 @@ const state = {
   playSpeed: 1,
   isLive: false,
   liveLock: true,
+  showMath: false,
+  maxNeurons: 12,
   _playTimer: null,
   _toastTimer: null,
 };
@@ -36,6 +42,11 @@ const els = {
   statusPill: document.getElementById("status-pill"),
   statusText: document.getElementById("status-text"),
   tabBtns: Array.from(document.querySelectorAll(".tab-btn")),
+  btnTour: document.getElementById("btn-tour"),
+  btnMathToggle: document.getElementById("btn-math-toggle"),
+  neuronSliderWrap: document.getElementById("neuron-slider-wrap"),
+  neuronSlider: document.getElementById("neuron-slider"),
+  neuronSliderVal: document.getElementById("neuron-slider-val"),
   flowBtns: Array.from(document.querySelectorAll("#flow-controls .seg-btn")),
   flowControls: document.getElementById("flow-controls"),
   zoomControls: document.getElementById("zoom-controls"),
@@ -49,6 +60,9 @@ const els = {
   glCanvas: document.getElementById("gl-canvas"),
   dagCanvas: document.getElementById("dag-canvas"),
   tooltip: document.getElementById("dag-tooltip"),
+  onboardingBanner: document.getElementById("onboarding-banner"),
+  btnDismissOnboarding: document.getElementById("btn-dismiss-onboarding"),
+  tourCardHost: document.getElementById("tour-card-host"),
   canvasEmpty: document.getElementById("canvas-empty"),
   hudModel: document.getElementById("hud-model"),
   hudLod: document.getElementById("hud-lod"),
@@ -77,6 +91,23 @@ function setStatus(label, kind = "idle") {
   if (kind === "live") els.statusPill.classList.add("is-live");
   else if (kind === "error") els.statusPill.classList.add("is-error");
   else if (kind === "offline") els.statusPill.classList.add("is-offline");
+}
+
+function dismissOnboarding() {
+  els.onboardingBanner.classList.add("is-hidden");
+  try {
+    window.localStorage.setItem(ONBOARDING_KEY, "1");
+  } catch {
+    // Ignore storage restrictions
+  }
+}
+
+try {
+  if (window.localStorage.getItem(ONBOARDING_KEY) === "1") {
+    els.onboardingBanner.classList.add("is-hidden");
+  }
+} catch {
+  // Ignore
 }
 
 function findNodeIr(nodeId) {
@@ -122,8 +153,21 @@ function setInspectorOpen(open) {
   els.inspectorDrawer.classList.toggle("is-collapsed", !state.inspectorOpen);
   els.btnInspector.classList.toggle("is-active", state.inspectorOpen);
   els.btnInspector.setAttribute("aria-pressed", String(state.inspectorOpen));
-  // Resize canvas after layout transition
   requestAnimationFrame(() => renderer.resize());
+}
+
+function setShowMath(show) {
+  state.showMath = Boolean(show);
+  renderer.setShowMath(state.showMath);
+  globalTooltips.setShowMath?.(state.showMath);
+  els.btnMathToggle.textContent = state.showMath ? "Show Math" : "Beginner";
+  els.btnMathToggle.classList.toggle("is-math", state.showMath);
+  els.btnMathToggle.setAttribute("aria-pressed", String(state.showMath));
+
+  if (tourController.isActive()) {
+    const tState = tourController.getState();
+    tourCard.update(tState, tState.stage, state.showMath);
+  }
 }
 
 function setActiveView(view) {
@@ -143,7 +187,12 @@ function setActiveView(view) {
   const isGraph = view === "graph";
   els.flowControls.style.display = isGraph ? "" : "none";
   els.zoomControls.style.display = isGraph ? "" : "none";
+  els.neuronSliderWrap.style.display = isGraph ? "" : "none";
   renderer.setActive(isGraph);
+
+  if (!isGraph && tourController.isActive()) {
+    tourController.stop();
+  }
 
   updateActiveViewPanels();
 }
@@ -185,13 +234,37 @@ function stepRelative(delta) {
   loadStep(list[targetPos]);
 }
 
+function toggleTour() {
+  if (tourController.isActive()) {
+    tourController.stop();
+    return;
+  }
+  if (!state.meta?.graph?.nodes?.length) {
+    showToast("Load a recording first to start the Guided Tour.");
+    return;
+  }
+  dismissOnboarding();
+  stopPlayback();
+  setActiveView("graph");
+  els.btnTour.classList.add("is-active");
+  els.btnTour.setAttribute("aria-pressed", "true");
+  tourCard.setVisible(true);
+  tourController.start(state.meta.graph, state.stepData);
+}
+
 // ── Instantiate Core Components ───────────────────────────────────────────────
+
+const globalTooltips = attachGlobalTooltips(els.tooltip, {
+  getShowMath: () => state.showMath,
+});
 
 const renderer = new GraphRenderer({
   container: els.canvasStack,
   glCanvas: els.glCanvas,
   dagCanvas: els.dagCanvas,
   tooltipEl: els.tooltip,
+  maxNeurons: state.maxNeurons,
+  showMath: state.showMath,
   onSelectNode: (nodeId) => selectNode(nodeId),
   onCameraChange: ({ zoom, lod }) => {
     els.zoomReadout.textContent = `${Math.round(zoom * 100)}%`;
@@ -199,6 +272,34 @@ const renderer = new GraphRenderer({
   },
   onRenderMode: (mode) => {
     els.hudRenderMode.textContent = mode;
+  },
+});
+
+const tourCard = createTourCard(els.tourCardHost, {
+  onPrev: () => tourController.prev(),
+  onNext: () => tourController.next(),
+  onTogglePlay: () => tourController.togglePlay(),
+  onSpeedChange: (speed) => tourController.setSpeed(speed),
+  onExit: () => tourController.stop(),
+});
+tourCard.setVisible(false);
+
+const tourController = createGuidedTourController({
+  onStageChange: (stage, tourState) => {
+    renderer.setTourStage(stage);
+    tourCard.update(tourState, stage, state.showMath);
+    if (stage?.nodeId) {
+      state.selectedNodeId = stage.nodeId;
+      renderer.setSelectedNode(stage.nodeId);
+      updateInspector();
+    }
+  },
+  onExit: () => {
+    renderer.setTourStage(null);
+    tourCard.setVisible(false);
+    els.btnTour.classList.remove("is-active");
+    els.btnTour.setAttribute("aria-pressed", "false");
+    renderer.fitGraph(false);
   },
 });
 
@@ -281,7 +382,6 @@ const transport = new NnvizTransport({
     setStatus("LIVE", "live");
     timelinePanel.setLive(true);
 
-    // Append summary point to timeline if not already present
     const stepNum = stepData.step;
     const summary = {
       step: stepNum,
@@ -316,12 +416,12 @@ function applyMeta(meta) {
   timelinePanel.updateMeta(meta);
   probePanel.setRunAvailable(Boolean(state.runId));
 
-  // Pre-select first parameterized layer if none selected
   if (!state.selectedNodeId && meta.graph?.nodes?.length) {
     const firstParam = meta.graph.nodes.find((n) => n.params > 0) || meta.graph.nodes[0];
     state.selectedNodeId = firstParam.id;
     renderer.setSelectedNode(firstParam.id);
   }
+  tourController.updateData?.(meta.graph || null, state.stepData);
   updateInspector();
   updateActiveViewPanels();
 }
@@ -331,6 +431,7 @@ function applyStepData(stepIdx, stepData) {
   state.stepData = stepData;
   renderer.setStepData(stepData);
   timelinePanel.updateStep(stepIdx, stepData, state.meta);
+  tourController.updateData?.(state.meta?.graph || null, stepData);
   updateInspector();
   updateActiveViewPanels();
 }
@@ -348,6 +449,7 @@ async function loadStep(stepIdx) {
 async function selectRun(runId) {
   if (!runId) return;
   stopPlayback();
+  if (tourController.isActive()) tourController.stop();
   state.runId = runId;
   state.selectedNodeId = null;
   state.stepData = null;
@@ -397,6 +499,19 @@ els.runSelect.addEventListener("change", (evt) => {
   selectRun(evt.target.value);
 });
 
+els.btnTour.addEventListener("click", () => toggleTour());
+
+els.btnMathToggle.addEventListener("click", () => setShowMath(!state.showMath));
+
+els.neuronSlider.addEventListener("input", (evt) => {
+  const val = Number(evt.target.value) || 12;
+  state.maxNeurons = val;
+  els.neuronSliderVal.textContent = String(val);
+  renderer.setMaxNeurons(val);
+});
+
+els.btnDismissOnboarding.addEventListener("click", () => dismissOnboarding());
+
 for (const btn of els.tabBtns) {
   btn.addEventListener("click", () => setActiveView(btn.dataset.view));
 }
@@ -421,6 +536,35 @@ els.btnInspector.addEventListener("click", () => setInspectorOpen(!state.inspect
 window.addEventListener("keydown", (evt) => {
   const tag = evt.target?.tagName?.toLowerCase();
   if (tag === "input" || tag === "textarea" || tag === "select") return;
+
+  if (evt.key === "Escape" && tourController.isActive()) {
+    tourController.stop();
+    return;
+  }
+
+  if (evt.key === "t" || evt.key === "T") {
+    evt.preventDefault();
+    toggleTour();
+    return;
+  }
+
+  if (tourController.isActive()) {
+    if (evt.key === "ArrowLeft") {
+      evt.preventDefault();
+      tourController.prev();
+      return;
+    }
+    if (evt.key === "ArrowRight") {
+      evt.preventDefault();
+      tourController.next();
+      return;
+    }
+    if (evt.code === "Space") {
+      evt.preventDefault();
+      tourController.togglePlay();
+      return;
+    }
+  }
 
   if (evt.code === "Space") {
     evt.preventDefault();

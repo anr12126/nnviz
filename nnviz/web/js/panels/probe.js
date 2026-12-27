@@ -331,29 +331,29 @@ export function createProbePanel(container, callbacks = {}) {
         <div class="nnviz-probe-card">
           <div class="nnviz-probe-sec-title">
             <span>28×28 Input Canvas</span>
-            <label style="font-weight:400;text-transform:none;cursor:pointer">
-              <input type="checkbox" data-act="overlay" checked> Grad-CAM
+            <label style="font-weight:400;text-transform:none;cursor:pointer" data-tip="panel_probe_cam">
+              <input type="checkbox" data-act="overlay" checked> Grad-CAM (where it looked)
             </label>
           </div>
-          <div class="nnviz-probe-canvas-wrap" data-role="dropzone">
+          <div class="nnviz-probe-canvas-wrap" data-role="dropzone" data-tip="panel_probe_canvas">
             <canvas class="nnviz-probe-draw-cvs" width="28" height="28" data-cvs="draw"></canvas>
             <canvas class="nnviz-probe-overlay-cvs" width="28" height="28" data-cvs="cam"></canvas>
           </div>
           <div class="nnviz-probe-digits" data-role="digits"></div>
           <div class="nnviz-probe-controls">
-            <button type="button" class="nnviz-probe-btn is-primary" data-act="run">Run Probe</button>
-            <button type="button" class="nnviz-probe-btn" data-act="clear">Clear</button>
+            <button type="button" class="nnviz-probe-btn is-primary" data-act="run" data-tip="panel_probe_run">Run Probe</button>
+            <button type="button" class="nnviz-probe-btn" data-act="clear" data-tip="panel_probe_clear">Clear</button>
             <button type="button" class="nnviz-probe-btn" data-act="erase">Eraser</button>
-            <label class="nnviz-probe-btn" style="display:inline-flex;align-items:center">
+            <label class="nnviz-probe-btn" style="display:inline-flex;align-items:center" data-tip="panel_probe_upload">
               Upload<input type="file" accept="image/*" data-act="file" style="display:none">
             </label>
           </div>
           <div class="nnviz-probe-row">
-            <label>Brush <input type="range" min="0.8" max="3.0" step="0.2" value="1.6" data-act="brush"></label>
-            <label style="cursor:pointer"><input type="checkbox" data-act="auto" checked> Auto-run</label>
+            <label data-tip="panel_probe_brush">Brush <input type="range" min="0.8" max="3.0" step="0.2" value="1.6" data-act="brush"></label>
+            <label style="cursor:pointer" data-tip="panel_probe_auto"><input type="checkbox" data-act="auto" checked> Auto-run</label>
           </div>
           <div class="nnviz-probe-row">
-            <label>Grad-CAM target
+            <label data-tip="panel_probe_target">Focus heatmap on
               <select class="nnviz-probe-select" data-act="target">
                 <option value="">Auto (Predicted)</option>
                 ${Array.from({ length: 10 }, (_, i) => `<option value="${i}">Class ${i}</option>`).join('')}
@@ -363,13 +363,13 @@ export function createProbePanel(container, callbacks = {}) {
           <div class="nnviz-probe-status" data-role="status">Draw a digit or click a preset above.</div>
         </div>
 
-        <div class="nnviz-probe-card">
+        <div class="nnviz-probe-card" data-tip="panel_probe_probs">
           <div class="nnviz-probe-sec-title">
-            <span>Class Probabilities</span>
+            <span>Class Probabilities (Network&rsquo;s Guess)</span>
             <span data-role="pred-tag" style="font-family:var(--font-mono,monospace);font-weight:400"></span>
           </div>
           <div data-slot="pred">
-            <div class="nnviz-probe-empty">Run a probe to inspect class probabilities and saliency.</div>
+            <div class="nnviz-probe-empty">Run a probe to see how confident the network is for each digit (0–9).</div>
           </div>
           <div class="nnviz-probe-sec-title" style="margin-top:12px">
             <span>Intermediate Feature Activations</span>
