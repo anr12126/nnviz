@@ -32,6 +32,7 @@ const state = {
   detail: "medium", // low | medium | high | full
   colorMode: "global", // global | layer
   animPlaying: true,
+  animSpeed: 4,
   lastProbeResult: null,
   lastProbeInput: null,
   examples: [],
@@ -63,6 +64,7 @@ const els = {
   fidelityBtns: Array.from(document.querySelectorAll("#fidelity-controls .seg-btn")),
   btnColorScale: document.getElementById("btn-color-scale"),
   btnAnimToggle: document.getElementById("btn-anim-toggle"),
+  animSpeedSelect: document.getElementById("anim-speed-select"),
   zoomReadout: document.getElementById("zoom-readout"),
   btnInspector: document.getElementById("btn-toggle-inspector"),
   inspectorDrawer: document.getElementById("inspector-drawer"),
@@ -413,6 +415,7 @@ const renderer = new GraphRenderer({
   tooltipEl: els.tooltip,
   colorMode: state.colorMode,
   animPlaying: state.animPlaying,
+  animSpeed: state.animSpeed,
   onSelectLayer: (layer, idx) => {
     if (layer && idx >= 0) {
       selectLayerIndex(idx, { focus: false });
@@ -668,6 +671,11 @@ els.btnAnimToggle.addEventListener("click", () => {
   renderer.setAnimPlaying(state.animPlaying);
   els.btnAnimToggle.classList.toggle("is-active", state.animPlaying);
   els.btnAnimToggle.setAttribute("aria-pressed", String(state.animPlaying));
+});
+
+els.animSpeedSelect?.addEventListener("change", (evt) => {
+  state.animSpeed = Number(evt.target.value) || 4;
+  renderer.setAnimSpeed(state.animSpeed);
 });
 
 els.btnInspector.addEventListener("click", () => setInspectorOpen(!state.inspectorOpen));

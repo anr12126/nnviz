@@ -16,6 +16,7 @@ export class GraphRenderer {
     onCameraChange,
     colorMode = "global",
     animPlaying = true,
+    animSpeed = 4.0,
   }) {
     this.container = container;
     this.dagCanvas = dagCanvas;
@@ -32,6 +33,7 @@ export class GraphRenderer {
     this.detail = "medium";
     this.colorMode = colorMode;
     this.animPlaying = Boolean(animPlaying);
+    this.animSpeed = Math.max(0.25, Math.min(32, Number(animSpeed) || 4.0));
     this.hoveredHit = null;
     this.lockedHit = null;
 
@@ -98,6 +100,13 @@ export class GraphRenderer {
 
   setAnimPlaying(playing) {
     this.animPlaying = Boolean(playing);
+  }
+
+  setAnimSpeed(speed) {
+    const val = Number(speed);
+    if (Number.isFinite(val) && val > 0) {
+      this.animSpeed = Math.max(0.25, Math.min(32, val));
+    }
   }
 
   clearLock() {
@@ -292,7 +301,7 @@ export class GraphRenderer {
       const dt = Math.min(0.05, Math.max(0.001, (ts - this._lastTs) / 1000));
       this._lastTs = ts;
       if (this.animPlaying) {
-        this._timeSec += dt;
+        this._timeSec += dt * this.animSpeed;
       }
 
       if (this._active) {
