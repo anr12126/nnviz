@@ -855,12 +855,23 @@ export function render({
         ac = maxStepsC - 1;
       }
 
-      const stackSpread = 1.0; // Steady 3D slab (stacking animation removed for calm clarity)
+      // Smooth stacking animation gliding previous spatial maps into the 3D input volume
+      if (animPlaying && !activeCell && item.index > 0) {
+        const prev = scene.items[item.index - 1];
+        if (prev && Array.isArray(prev.maps) && prev.maps.length > 0) {
+          drawStackTransition(ctx, prev, item, scaleMax, timeSec);
+        }
+      }
+
+      const stackSpread = 1.0; // Steady 3D slab
       const inMax = colorMode === "global" ? globalMax : Math.max(0.05, slabMaxAbs(item.slabIn.slices));
-      drawIsoSlab(ctx, item.slabIn, inMax, zoom, { r: ar, c: ac, h: kRows, w: kCols }, stackSpread);
+      const hoverInDepth = (activeCell && activeCell.nodeIndex === item.index && activeCell.kind === "slabSlice" && activeCell.slab === "in") ? activeCell.depth : -1;
+      const hoverKDepth = (activeCell && activeCell.nodeIndex === item.index && activeCell.kind === "slabSlice" && activeCell.slab === "k") ? activeCell.depth : -1;
+
+      drawIsoSlab(ctx, item.slabIn, inMax, zoom, { r: ar, c: ac, h: kRows, w: kCols }, stackSpread, hoverInDepth);
       drawSlabLabel(ctx, item.slabIn, `Input Volume (${item.slabIn.totalDepth}×${item.slabIn.rows}×${item.slabIn.cols})`);
 
-      drawIsoSlab(ctx, item.slabK, Math.max(0.05, slabMaxAbs(item.slabK.slices)), zoom, null, 1.0);
+      drawIsoSlab(ctx, item.slabK, Math.max(0.05, slabMaxAbs(item.slabK.slices)), zoom, null, 1.0, hoverKDepth);
       drawSlabLabel(ctx, item.slabK, `3D Filter (${item.slabK.totalDepth}×${kRows}×${kCols})${item.hiddenDepth ? ` (+${item.hiddenDepth} hidden)` : ""}`);
 
       if (outMap) {
@@ -879,20 +890,45 @@ export function render({
     }
 
     // Kernel tiles positioned directly beside the output row each kernel produces
+    // Render TRUE 3D kernel shape (C_in × kH × kW) whenever in_channels > 1 (never flattened to 2D!)
+    const allKVols = Array.isArray(item.layer?.kernel_volumes_all) ? item.layer.kernel_volumes_all : null;
     for (let ki = 0; ki < item.kernels.length; ki++) {
       const k = item.kernels[ki];
       if (k.y > visBot || k.y + k.rows * k.cell < visTop) continue;
-      drawMatrix2D(ctx, k.grid, k.x, k.y, k.cell, Math.max(0.05, slabMaxAbs([k.grid])), zoom, null, C.ruleStrong);
-      ctx.save();
-      ctx.fillStyle = C.inkFaint;
-      ctx.font = `600 8px ${FONT_MONO}`;
-      ctx.textAlign = "right";
-      ctx.textBaseline = "middle";
-      ctx.fillText(`F${k.ch + 1}`, k.x - 5, k.centerY);
-      ctx.restore();
+      const vol3D = allKVols && is3D(allKVols[k.ch]) ? allKVols[k.ch] : null;
+      if (vol3D && vol3D.length > 1) {
+        const dShow = Math.min(vol3D.length, 6);
+        const dStep = Math.max(2.5, Math.min(5, 18 / dShow));
+        const hoverK = (activeCell && activeCell.nodeIndex === item.index && activeCell.kind === "slabSlice" && activeCell.slab === `krow:${k.ch}`) ? activeCell.depth : -1;
+        drawIsoSlab(
+          ctx,
+          { x: k.x, y: k.y, w: k.cols * k.cell, h: k.rows * k.cell, cell: k.cell, slices: vol3D.slice(0, dShow), depthStep: dStep },
+          Math.max(0.05, slabMaxAbs(vol3D)),
+          zoom,
+          null,
+          1.0,
+          hoverK
+        );
+        ctx.save();
+        ctx.fillStyle = C.inkFaint;
+        ctx.font = `600 7.5px ${FONT_MONO}`;
+        ctx.textAlign = "right";
+        ctx.textBaseline = "middle";
+        ctx.fillText(`F${k.ch + 1} (${vol3D.length}×${k.rows}×${k.cols})`, k.x - 5, k.centerY);
+        ctx.restore();
+      } else {
+        drawMatrix2D(ctx, k.grid, k.x, k.y, k.cell, Math.max(0.05, slabMaxAbs([k.grid])), zoom, null, C.ruleStrong);
+        ctx.save();
+        ctx.fillStyle = C.inkFaint;
+        ctx.font = `600 8px ${FONT_MONO}`;
+        ctx.textAlign = "right";
+        ctx.textBaseline = "middle";
+        ctx.fillText(`F${k.ch + 1}`, k.x - 5, k.centerY);
+        ctx.restore();
+      }
       const pairMap = item.maps[ki];
-      if (pairMap) {
-        drawAnimatedTrace(ctx, k.x + k.cols * k.cell + 4, k.centerY, pairMap.x - 4, pairMap.centerY, C.ochre, 1.0, 5);
+      if (pairMap && activeCell && activeCell.nodeIndex === item.index && (activeCell.ch === k.ch || activeCell.slab === `krow:${k.ch}`)) {
+        drawAnimatedTrace(ctx, k.x + k.cols * k.cell + 4, k.centerY, pairMap.x - 4, pairMap.centerY, C.ochre, 1.2, 5);
       }
     }
 
@@ -1135,42 +1171,12 @@ function drawFlattenUnroll(ctx, prevItem, flatItem, scaleMax, timeSec, animPlayi
   if (count === 0) return;
 
   ctx.save();
-  // 1. Calm solid hairline bracket curves showing each map's slice range inside the 1D vector
-  let cursor = 0;
-  for (let mi = 0; mi < maps.length; mi++) {
-    const m = maps[mi];
-    const sliceLen = m.rows * m.cols;
-    const endIdx = Math.min(count - 1, cursor + sliceLen - 1);
-    if (cursor < count && endIdx >= cursor) {
-      const bStart = bars[cursor];
-      const bEnd = bars[endIdx];
-      const sx = m.x + m.cols * m.cell + 4;
-      const dx = bStart.x - 4;
-      const midX = (sx + dx) * 0.5;
-      ctx.strokeStyle = mi % 2 === 0 ? "rgba(47, 93, 138, 0.30)" : "rgba(61, 107, 82, 0.30)";
-      ctx.lineWidth = 1.0;
-      ctx.beginPath();
-      ctx.moveTo(sx, m.y);
-      ctx.quadraticCurveTo(midX, m.y, dx, bStart.y);
-      ctx.moveTo(sx, m.y + m.rows * m.cell);
-      ctx.quadraticCurveTo(midX, m.y + m.rows * m.cell, dx, bEnd.y + bEnd.h);
-      ctx.stroke();
-
-      // Tiny map slice tag beside destination range
-      ctx.fillStyle = C.inkFaint;
-      ctx.font = `600 8px ${FONT_MONO}`;
-      ctx.textAlign = "right";
-      ctx.textBaseline = "middle";
-      ctx.fillText(`M${m.ch + 1}`, dx - 3, (bStart.y + bEnd.y + bEnd.h) * 0.5);
-    }
-    cursor += sliceLen;
-  }
-
-  // 2. Smooth animated gliding cell wave (row-major unroll from 2D maps -> 1D slots)
+  // Smooth animated gliding cell wave (row-major unroll from 2D maps -> 1D slots)
   const hoverIdx = (activeCell && activeCell.nodeIndex === flatItem.index && Number.isInteger(activeCell.i))
     ? clamp(activeCell.i, 0, count - 1)
     : -1;
 
+  // Show solid bracket/arc line ONLY when a specific cell is selected/hovered!
   if (hoverIdx >= 0) {
     const src = srcCells[hoverIdx];
     const dst = bars[hoverIdx];
@@ -1229,23 +1235,87 @@ function drawFlattenUnroll(ctx, prevItem, flatItem, scaleMax, timeSec, animPlayi
   ctx.restore();
 }
 
-function drawIsoSlab(ctx, slab, maxAbs, zoom, prism, spread = 1.0) {
+function drawStackTransition(ctx, prevItem, convItem, scaleMax, timeSec) {
+  const maps = prevItem.maps;
+  const slab = convItem.slabIn;
+  if (!maps?.length || !slab?.slices?.length) return;
+  const count = Math.min(maps.length, slab.slices.length);
+  if (count <= 0) return;
+
+  const waveLen = Math.min(4, count);
+  const headPos = (timeSec * 1.4) % count;
+
+  ctx.save();
+  for (let k = 0; k < waveLen; k++) {
+    const d = (Math.floor(headPos) - k + count) % count;
+    const frac = clamp((headPos - Math.floor(headPos) + k) / waveLen, 0, 1);
+    const t = frac < 0.5 ? 2 * frac * frac : 1 - Math.pow(-2 * frac + 2, 2) / 2;
+    const src = maps[d];
+    const sx = src.x + src.cols * src.cell * 0.5;
+    const sy = src.y + src.rows * src.cell * 0.5;
+    const tx = slab.x + d * slab.depthStep + slab.w * 0.5;
+    const ty = slab.y - d * slab.depthStep * 0.7 + slab.h * 0.5;
+    const gx = sx + (tx - sx) * t;
+    const gy = sy + (ty - sy) * t - Math.sin(t * Math.PI) * 18;
+    const gw = src.cols * src.cell + (slab.w - src.cols * src.cell) * t;
+    const gh = src.rows * src.cell + (slab.h - src.rows * src.cell) * t;
+
+    ctx.globalAlpha = (1 - k * 0.18) * 0.85;
+    ctx.fillStyle = C.paperCell;
+    ctx.strokeStyle = k === 0 ? C.ochre : C.slate;
+    ctx.lineWidth = k === 0 ? 1.8 : 0.9;
+    ctx.fillRect(gx - gw * 0.5, gy - gh * 0.5, gw, gh);
+    ctx.strokeRect(gx - gw * 0.5, gy - gh * 0.5, gw, gh);
+  }
+  ctx.restore();
+  void scaleMax;
+}
+
+function drawIsoSlab(ctx, slab, maxAbs, zoom, prism, spread = 1.0, hoverDepth = -1) {
   const n = slab.slices.length;
   const effStep = slab.depthStep * spread;
   for (let d = n - 1; d >= 0; d--) {
     const ox = slab.x + d * effStep;
     const oy = slab.y - d * effStep * 0.7;
-    // Individual full-contrast heatmap per kernel/input slice
+    // Peel back every slice IN FRONT OF the hovered slice so the hovered layer is crystal clear!
+    const peeled = hoverDepth >= 0 && d < hoverDepth;
+    const isTarget = hoverDepth >= 0 && d === hoverDepth;
     const sliceMax = Math.max(0.05, slabMaxAbs([slab.slices[d]]));
-    drawMatrix2D(ctx, slab.slices[d], ox, oy, slab.cell, prism ? maxAbs : sliceMax, zoom, null, C.ruleStrong);
-    if (prism) {
-      ctx.save();
-      ctx.strokeStyle = C.ochre;
-      ctx.lineWidth = d === 0 ? 2 : 1.1;
-      ctx.globalAlpha = d === 0 ? 0.95 : 0.55;
-      ctx.strokeRect(ox + prism.c * slab.cell, oy + prism.r * slab.cell, prism.w * slab.cell, prism.h * slab.cell);
+
+    ctx.save();
+    if (peeled) {
+      // Ghost outline only for slices above the cursor
+      ctx.globalAlpha = 0.08;
+      ctx.strokeStyle = C.inkMuted;
+      ctx.lineWidth = 0.8;
+      ctx.strokeRect(ox, oy, slab.w, slab.h);
       ctx.restore();
+      continue;
     }
+
+    drawMatrix2D(
+      ctx,
+      slab.slices[d],
+      ox,
+      oy,
+      slab.cell,
+      prism ? maxAbs : sliceMax,
+      zoom,
+      null,
+      isTarget ? C.ochre : C.ruleStrong
+    );
+    if (isTarget) {
+      ctx.strokeStyle = C.ochre;
+      ctx.lineWidth = 2.2;
+      ctx.strokeRect(ox, oy, slab.w, slab.h);
+    }
+    if (prism) {
+      ctx.strokeStyle = C.ochre;
+      ctx.lineWidth = d === 0 || isTarget ? 2 : 1.1;
+      ctx.globalAlpha = d === 0 || isTarget ? 0.95 : 0.55;
+      ctx.strokeRect(ox + prism.c * slab.cell, oy + prism.r * slab.cell, prism.w * slab.cell, prism.h * slab.cell);
+    }
+    ctx.restore();
   }
   if (prism && n > 1) {
     const x0 = slab.x + prism.c * slab.cell;
@@ -1277,6 +1347,10 @@ function drawMatrix2D(ctx, grid, x, y, cell, maxAbs, zoom, hl, borderColor) {
   const showGrid = cell * zoom >= 7;
 
   ctx.save();
+  // Opaque warm drafting-paper backing so stacked 3D slices never bleed muddy numbers through!
+  ctx.fillStyle = C.paperCell;
+  ctx.fillRect(x, y, cols * cell, rows * cell);
+
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
       const v = Number(grid[r][c]) || 0;
@@ -1320,6 +1394,38 @@ export function hitTest(scene, wx, wy, zoom = 1, lockedCell = null) {
   if (!scene || !scene.items) return null;
 
   for (const item of scene.items) {
+    // 0b. Hit-test 3D isometric slab slices (hovering peels back every layer ABOVE the cursor!)
+    for (const [slabKey, slabObj, label] of [
+      ["in", item.slabIn, "Input Depth Slice"],
+      ["k", item.slabK, "3D Filter Depth Slice"],
+    ]) {
+      if (!slabObj || !Array.isArray(slabObj.slices)) continue;
+      for (let d = 0; d < slabObj.slices.length; d++) {
+        const ox = slabObj.x + d * slabObj.depthStep;
+        const oy = slabObj.y - d * slabObj.depthStep * 0.7;
+        if (wx >= ox && wx <= ox + slabObj.w && wy >= oy && wy <= oy + slabObj.h) {
+          return {
+            kind: "slabSlice",
+            nodeIndex: item.index,
+            slab: slabKey,
+            depth: d,
+            layer: item.layer,
+            traceLinks: [],
+            formulaInfo: {
+              title: `${label} #${d + 1} of ${slabObj.totalDepth}`,
+              category: "3D Slice",
+              parts: [
+                { text: `[${slabObj.rows}×${slabObj.cols}]`, role: "output" },
+                { text: `  at depth ${d}`, role: "op" },
+              ],
+              legend: [{ label: "peeled slice", color: C.ochre }],
+              note: "Slices in front of your cursor turn transparent so you can read this layer clearly.",
+            },
+          };
+        }
+      }
+    }
+
     // 1. Neuron circles
     for (const n of item.neurons) {
       if (Math.hypot(wx - n.x, wy - n.y) <= n.r + 3 / Math.max(0.4, zoom)) {

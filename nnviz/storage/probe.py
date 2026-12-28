@@ -341,6 +341,11 @@ def probe_step(
                     kv_cap = caps["kvol_ch"]
                     k_vol = w[0, :] if kv_cap is None else w[0, :kv_cap]
                     rec["kernel_volume"] = np.round(k_vol, 3).tolist()
+                    # In full mode, include every output filter's true 3D kernel (never flattened to 2D)
+                    if detail == "full" and w.size <= 32 * 32 * 5 * 5:
+                        rec["kernel_volumes_all"] = np.round(w, 3).tolist()
+                    elif detail in ("medium", "high") and kv_cap is not None:
+                        rec["kernel_volumes_all"] = np.round(w[: min(k_cap or w.shape[0], w.shape[0]), :kv_cap], 3).tolist()
                 if module.bias is not None:
                     b = module.bias.detach().float().cpu().numpy()
                     b_cap = caps["bias"]
