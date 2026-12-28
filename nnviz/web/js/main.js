@@ -29,7 +29,7 @@ const state = {
   playSpeed: 1,
   isLive: false,
   liveLock: true,
-  detail: "medium", // low | medium | high | full
+  detail: "full", // low | medium | high | full
   colorMode: "layer", // global | layer
   animPlaying: true,
   animSpeed: 4,

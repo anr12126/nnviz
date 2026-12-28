@@ -30,7 +30,7 @@ export class GraphRenderer {
     this.scene = null;
     this.probeResult = null;
     this.example = null;
-    this.detail = "medium";
+    this.detail = "full";
     this.colorMode = colorMode;
     this.animPlaying = Boolean(animPlaying);
     this.animSpeed = Math.max(0.25, Math.min(100, Number(animSpeed) || 4.0));
@@ -322,6 +322,7 @@ export class GraphRenderer {
           timeSec: this._timeSec,
           hoveredCell: this.hoveredHit,
           lockedCell: this.lockedHit,
+          stepKey: this.probeResult?.step ?? 0,
         });
       }
 

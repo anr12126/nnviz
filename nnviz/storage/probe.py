@@ -316,12 +316,12 @@ def probe_step(
                 w = module.weight.detach().float().cpu().numpy()
                 w_cap = caps["weight"]
                 if w_cap is None:
-                    if total_in * total_out > 200_000:
+                    if total_in * total_out <= 60_000:
+                        w_slice = w[:200, :200]
+                    else:
                         r_cap = min(total_out, 64)
                         c_cap = min(total_in, 64)
                         w_slice = w[:r_cap, :c_cap]
-                    else:
-                        w_slice = w
                 else:
                     w_slice = w[:w_cap, :w_cap]
                 rec["weight_slice"] = np.round(w_slice, 3).tolist()
