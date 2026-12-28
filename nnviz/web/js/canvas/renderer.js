@@ -226,7 +226,7 @@ export class GraphRenderer {
       }
 
       const world = this.camera.screenToWorld(pos.x, pos.y);
-      const hit = this.world.hitTest(this.scene, world.x, world.y, this.camera.zoom);
+      const hit = this.world.hitTest(this.scene, world.x, world.y, this.camera.zoom, this.lockedHit);
       this.hoveredHit = hit;
 
       if (hit?.formulaInfo) {
@@ -249,13 +249,20 @@ export class GraphRenderer {
       if (!this._dragMoved && this.scene) {
         const pos = this._getLocalPos(evt);
         const world = this.camera.screenToWorld(pos.x, pos.y);
-        const hit = this.world.hitTest(this.scene, world.x, world.y, this.camera.zoom);
+        const hit = this.world.hitTest(this.scene, world.x, world.y, this.camera.zoom, this.lockedHit);
         if (hit) {
           // Toggle lock on clicked cell so user can pan/zoom while tracing upstream path
           const sameCell =
             this.lockedHit &&
             this.lockedHit.nodeIndex === hit.nodeIndex &&
-            this.lockedHit.cell?.id === hit.cell?.id;
+            this.lockedHit.kind === hit.kind &&
+            this.lockedHit.idx === hit.idx &&
+            this.lockedHit.srcIdx === hit.srcIdx &&
+            this.lockedHit.dstIdx === hit.dstIdx &&
+            this.lockedHit.ch === hit.ch &&
+            this.lockedHit.r === hit.r &&
+            this.lockedHit.c === hit.c &&
+            this.lockedHit.i === hit.i;
           this.lockedHit = sameCell ? null : hit;
           this.onSelectLayer(hit.layer, hit.nodeIndex);
         } else {

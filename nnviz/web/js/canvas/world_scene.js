@@ -727,6 +727,13 @@ export function render({
           ctx.strokeStyle = C.ruleStrong;
           ctx.lineWidth = 1;
           ctx.strokeRect(hb.x, hb.y, hb.w, hb.h);
+          if (activeCell && activeCell.nodeIndex === item.index && activeCell.kind === "edge" && Number.isInteger(activeCell.heatmapRow) && Number.isInteger(activeCell.heatmapCol)) {
+            const cw = hb.w / Math.max(1, hm.cols);
+            const ch = hb.h / Math.max(1, hm.rows);
+            ctx.strokeStyle = C.ochre;
+            ctx.lineWidth = 1.6;
+            ctx.strokeRect(hb.x + activeCell.heatmapCol * cw, hb.y + activeCell.heatmapRow * ch, cw, ch);
+          }
           ctx.fillStyle = C.inkMuted;
           ctx.font = `600 10px ${FONT_MONO}`;
           ctx.textAlign = "center";
@@ -1143,7 +1150,7 @@ function drawMatrix2D(ctx, grid, x, y, cell, maxAbs, zoom, hl, borderColor) {
 // Hit-Testing: Exact World-Space Formula Tooltip + Cross-Layer Trace Links
 // ===========================================================================
 
-export function hitTest(scene, wx, wy, zoom = 1) {
+export function hitTest(scene, wx, wy, zoom = 1, lockedCell = null) {
   if (!scene || !scene.items) return null;
 
   for (const item of scene.items) {
@@ -1196,10 +1203,65 @@ export function hitTest(scene, wx, wy, zoom = 1) {
       }
     }
 
-    // 2. Weight edges (skip expensive per-edge hit-test on dense layers > 200 edges)
-    if (item.edges.length <= 200) {
+    // 2. O(1) probe ANY single weight inside the cached weight heatmap W (zero lag even on 200×200!)
+    if (item.heatmapBox && item.weightSlice && is2D(item.weightSlice)) {
+      const hb = item.heatmapBox;
+      if (wx >= hb.x && wx <= hb.x + hb.w && wy >= hb.y && wy <= hb.y + hb.h) {
+        const rows = item.weightSlice.length;
+        const cols = item.weightSlice[0]?.length || 0;
+        if (rows > 0 && cols > 0) {
+          const row = clamp(Math.floor(((wy - hb.y) / hb.h) * rows), 0, rows - 1);
+          const col = clamp(Math.floor(((wx - hb.x) / hb.w) * cols), 0, cols - 1);
+          const w = Number(item.weightSlice[row]?.[col] ?? 0);
+          const prevItem = item.index > 0 ? scene.items[item.index - 1] : null;
+          const srcNode = prevItem?.neurons?.[col] || prevItem?.bars?.[col] || null;
+          const dstNode = item.neurons?.[row] || null;
+          const srcVal = Number(srcNode?.val ?? item.layer?.in_preview?.[col] ?? 0);
+          const srcLabel = srcNode?.label || `in[${col}]`;
+          const dstLabel = dstNode?.label || `out[${row}]`;
+          const x1 = srcNode ? (srcNode.x + (srcNode.r ?? srcNode.w ?? 0)) : hb.x;
+          const y1 = srcNode ? (srcNode.y + (srcNode.r ? 0 : (srcNode.h ?? 0) * 0.5)) : hb.y + ((col + 0.5) / cols) * hb.h;
+          const x2 = dstNode ? (dstNode.x - (dstNode.r ?? 0)) : hb.x + hb.w;
+          const y2 = dstNode ? dstNode.y : hb.y + ((row + 0.5) / rows) * hb.h;
+          return {
+            kind: "edge",
+            nodeIndex: item.index,
+            srcIdx: col,
+            dstIdx: row,
+            heatmapRow: row,
+            heatmapCol: col,
+            layer: item.layer,
+            traceLinks: [{ x1, y1, x2, y2, role: w >= 0 ? "weight" : "weight_neg" }],
+            formulaInfo: {
+              title: `Weight W[${row}, ${col}]`,
+              category: "Formula",
+              parts: [
+                { text: fmtNum(srcVal, 2), role: "input" },
+                { text: " × ", role: "op" },
+                { text: fmtSignedInline(w, 3), role: w >= 0 ? "weight" : "weight_neg" },
+                { text: " = ", role: "op" },
+                { text: fmtSignedInline(srcVal * w, 3), role: "output" },
+              ],
+              legend: FORMULA_LEGEND_FULL,
+              note: `Direct connection from ${srcLabel} → ${dstLabel} (${w >= 0 ? "pushes up" : "pushes down"}). Click to lock.`,
+            },
+          };
+        }
+      }
+    }
+
+    // 2b. Direct weight line probing (all edges on small layers, or top-24 drawn edges on focused neuron)
+    const edgesToTest = item.edges.length <= 200
+      ? item.edges
+      : (lockedCell && lockedCell.nodeIndex === item.index && lockedCell.kind === "neuron"
+        ? item.edges
+          .filter((e) => e.dstIdx === lockedCell.idx)
+          .sort((a, b) => Math.abs(b.w) - Math.abs(a.w))
+          .slice(0, 24)
+        : []);
+    if (edgesToTest.length > 0) {
       const tol = Math.max(3, 6 / Math.max(0.3, zoom));
-      for (const e of item.edges) {
+      for (const e of edgesToTest) {
         if (distToSeg(wx, wy, e.x1, e.y1, e.x2, e.y2) <= tol) {
           return {
             kind: "edge",
@@ -1318,10 +1380,10 @@ export class WorldScene {
     });
   }
 
-  hitTest(sceneOrWx, wxOrWy, wyOrZoom, maybeZoom) {
+  hitTest(sceneOrWx, wxOrWy, wyOrZoom, maybeZoom, maybeLocked = null) {
     if (sceneOrWx && typeof sceneOrWx === "object" && Array.isArray(sceneOrWx.items)) {
-      return hitTest(sceneOrWx, wxOrWy, wyOrZoom, maybeZoom);
+      return hitTest(sceneOrWx, wxOrWy, wyOrZoom, maybeZoom, maybeLocked);
     }
-    return hitTest(this.scene, sceneOrWx, wxOrWy, wyOrZoom);
+    return hitTest(this.scene, sceneOrWx, wxOrWy, wyOrZoom, maybeZoom);
   }
 }
