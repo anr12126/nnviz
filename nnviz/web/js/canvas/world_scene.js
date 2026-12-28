@@ -57,8 +57,13 @@ function fmtShape(shape) {
 function fmtNum(v, digits = 2) {
   if (!Number.isFinite(v)) return "0";
   const abs = Math.abs(v);
-  if (abs === 0) return "0.00";
+  if (abs < 1e-9) return "0";
   const sign = v < 0 ? "−" : "";
+  if (abs < 0.01) {
+    const exp = Math.floor(Math.log10(abs));
+    const mant = abs / Math.pow(10, exp);
+    return `${sign}${mant.toFixed(1)}e${exp}`;
+  }
   if (abs >= 100) return `${sign}${abs.toFixed(0)}`;
   if (abs >= 10) return `${sign}${abs.toFixed(1)}`;
   return `${sign}${abs.toFixed(digits)}`;
@@ -664,7 +669,14 @@ export function render({
   const convPhase = animPlaying && !activeCell ? getConvPhase(timeSec) : { phase: "sweep", localT: 0.35, rawT: 0.5, label: "2. Sweep Filter" };
   const effStepKey = stepKey ?? probeResult?.step ?? 0;
 
-  // 1. Per-channel horizontal animated lane rails
+  // High-level overview LOD when zoomed out (replaces tiny unreadable detail with clean step blocks)
+  if (zoom < 0.28) {
+    drawOverviewBlocks(ctx, scene, zoom, example, probeResult, activeCell);
+    ctx.restore();
+    return;
+  }
+
+  // 1. Per-channel horizontal solid lane rails
   for (const rail of scene.laneRails || []) {
     if (rail.y1 < visTop && rail.y2 < visTop) continue;
     if (rail.y1 > visBot && rail.y2 > visBot) continue;
@@ -1018,13 +1030,87 @@ function drawSlabLabel(ctx, slab, text) {
   ctx.restore();
 }
 
+function drawOverviewBlocks(ctx, scene, zoom, example, probeResult, activeCell) {
+  const items = scene.items || [];
+  if (!items.length) return;
+  const blockH = Math.max(150, Math.min(280, (scene.bounds?.maxY - scene.bounds?.minY || 400) * 0.32));
+  const blockY = -blockH * 0.5;
+  const invZ = 1 / Math.max(0.05, zoom);
+
+  // Connect consecutive blocks with calm solid arrows
+  for (let i = 1; i < items.length; i++) {
+    const a = items[i - 1];
+    const b = items[i];
+    drawAnimatedTrace(ctx, a.x + a.w + 8, 0, b.x - 8, 0, C.slate, 1.8 * invZ * 0.55, 10 * invZ * 0.55);
+  }
+
+  for (const item of items) {
+    const bw = Math.max(110, item.w);
+    const bx = item.x + (item.w - bw) * 0.5;
+    const isSel = activeCell && activeCell.nodeIndex === item.index;
+    const info = stepDescriptiveTitle(item.layer, item.op);
+    const accent =
+      item.op === "input" || item.op === "softmax"
+        ? C.sage
+        : item.op === "conv" || item.op === "linear" || item.op === "head"
+          ? C.slate
+          : item.op === "pool" || item.op === "activation"
+            ? C.ochre
+            : C.inkMuted;
+
+    ctx.save();
+    ctx.fillStyle = C.paperCell;
+    ctx.strokeStyle = isSel ? C.ochre : C.ruleStrong;
+    ctx.lineWidth = (isSel ? 2.5 : 1.3) * invZ;
+    ctx.fillRect(bx, blockY, bw, blockH);
+    ctx.strokeRect(bx, blockY, bw, blockH);
+
+    // Accent bar along top edge
+    ctx.fillStyle = isSel ? C.ochre : accent;
+    ctx.fillRect(bx, blockY, bw, Math.max(6, blockH * 0.06));
+
+    const cx = bx + bw * 0.5;
+    const titlePx = clamp(12.5 * invZ, 10, 46);
+    const subPx = clamp(10 * invZ, 8.5, 34);
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+
+    ctx.fillStyle = accent;
+    ctx.font = `700 ${titlePx * 0.85}px ${FONT_MONO}`;
+    ctx.fillText(`STEP ${item.index + 1}`, cx, -blockH * 0.22);
+
+    ctx.fillStyle = C.ink;
+    ctx.font = `700 ${titlePx}px ${FONT_SANS}`;
+    ctx.fillText(info.title, cx, 0);
+
+    ctx.fillStyle = C.inkMuted;
+    ctx.font = `500 ${subPx}px ${FONT_MONO}`;
+    ctx.fillText(fmtShape(item.layer?.output_shape), cx, blockH * 0.24);
+
+    if (item.op === "input" && example?.label !== undefined && example?.label !== null) {
+      ctx.fillStyle = C.sage;
+      ctx.font = `700 ${subPx}px ${FONT_MONO}`;
+      ctx.fillText(`True: ${example.label}`, cx, blockY - 12 * invZ);
+    } else if (item.op === "softmax" && probeResult) {
+      const pred = probeResult.prediction;
+      const ok = example?.label !== undefined && example?.label !== null && Number(pred) === Number(example.label);
+      ctx.fillStyle = example?.label !== undefined && example?.label !== null ? (ok ? C.sage : C.vermilion) : C.slate;
+      ctx.font = `700 ${subPx}px ${FONT_MONO}`;
+      ctx.fillText(`Guess ${pred}`, cx, blockY - 12 * invZ);
+    }
+    ctx.restore();
+  }
+}
+
 function drawIsoSlab(ctx, slab, maxAbs, zoom, prism, spread = 1.0) {
   const n = slab.slices.length;
   const effStep = slab.depthStep * spread;
   for (let d = n - 1; d >= 0; d--) {
     const ox = slab.x + d * effStep;
     const oy = slab.y - d * effStep * 0.7;
-    drawMatrix2D(ctx, slab.slices[d], ox, oy, slab.cell, maxAbs, zoom, null, C.ruleStrong);
+    // Individual full-contrast heatmap per kernel/input slice
+    const sliceMax = Math.max(0.05, slabMaxAbs([slab.slices[d]]));
+    drawMatrix2D(ctx, slab.slices[d], ox, oy, slab.cell, prism ? maxAbs : sliceMax, zoom, null, C.ruleStrong);
     if (prism) {
       ctx.save();
       ctx.strokeStyle = C.ochre;
@@ -1060,7 +1146,8 @@ function drawMatrix2D(ctx, grid, x, y, cell, maxAbs, zoom, hl, borderColor) {
   if (!is2D(grid)) return;
   const rows = grid.length;
   const cols = grid[0].length;
-  const showNums = cell * zoom >= 15;
+  const showNums = cell * zoom >= 18;
+  const showGrid = cell * zoom >= 7;
 
   ctx.save();
   for (let r = 0; r < rows; r++) {
@@ -1069,17 +1156,20 @@ function drawMatrix2D(ctx, grid, x, y, cell, maxAbs, zoom, hl, borderColor) {
       const f = divFill(v, maxAbs);
       ctx.fillStyle = f.bg;
       ctx.fillRect(x + c * cell, y + r * cell, cell, cell);
-      if (cell * zoom >= 6) {
+      if (showGrid) {
         ctx.strokeStyle = C.ruleFaint;
         ctx.lineWidth = 0.5 / Math.max(0.5, Math.min(2, zoom));
         ctx.strokeRect(x + c * cell, y + r * cell, cell, cell);
       }
       if (showNums) {
+        const label = fmtNum(v, 2);
+        const fitW = (cell * 0.88) / Math.max(2.6, label.length * 0.58);
+        const fontPx = clamp(Math.min(cell * 0.36, fitW), 2.5, cell * 0.42);
         ctx.fillStyle = f.fg;
-        ctx.font = `600 ${clamp(cell * 0.34, 3, 10)}px ${FONT_MONO}`;
+        ctx.font = `700 ${fontPx.toFixed(2)}px ${FONT_MONO}`;
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
-        ctx.fillText(fmtNum(v, 2), x + (c + 0.5) * cell, y + (r + 0.5) * cell);
+        ctx.fillText(label, x + (c + 0.5) * cell, y + (r + 0.5) * cell);
       }
     }
   }
