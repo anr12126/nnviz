@@ -924,6 +924,14 @@ export function render({
       }
     }
 
+    // Smooth 2D-maps -> 1D-vector unroll animation for Flatten (e.g. 2x7x7 -> 1x98)
+    if (item.op === "flatten" && item.bars.length > 0 && item.index > 0) {
+      const prev = scene.items[item.index - 1];
+      if (prev && Array.isArray(prev.maps) && prev.maps.length > 0) {
+        drawFlattenUnroll(ctx, prev, item, scaleMax, timeSec, animPlaying, activeCell);
+      }
+    }
+
     // 1D bars (activation / norm / flatten)
     for (const bar of item.bars) {
       if (bar.y > visBot || bar.y + bar.h < visTop) continue;
@@ -1097,6 +1105,127 @@ function drawSlabLabel(ctx, slab, text) {
   ctx.textBaseline = "top";
   const off = (slab.slices.length - 1) * slab.depthStep;
   ctx.fillText(text, slab.x + (slab.w + off) * 0.5, slab.y + slab.h + 10);
+  ctx.restore();
+}
+
+function drawFlattenUnroll(ctx, prevItem, flatItem, scaleMax, timeSec, animPlaying, activeCell) {
+  const maps = prevItem.maps;
+  const bars = flatItem.bars;
+  if (!maps.length || !bars.length) return;
+
+  // Build ordered list of real source cells: map 0 row-major, map 1 row-major, ...
+  const srcCells = [];
+  for (let mi = 0; mi < maps.length; mi++) {
+    const m = maps[mi];
+    for (let r = 0; r < m.rows; r++) {
+      for (let c = 0; c < m.cols; c++) {
+        srcCells.push({
+          mi,
+          r,
+          c,
+          x: m.x + (c + 0.5) * m.cell,
+          y: m.y + (r + 0.5) * m.cell,
+          cell: m.cell,
+          val: Number(m.grid?.[r]?.[c] ?? 0),
+        });
+      }
+    }
+  }
+  const count = Math.min(srcCells.length, bars.length);
+  if (count === 0) return;
+
+  ctx.save();
+  // 1. Calm solid hairline bracket curves showing each map's slice range inside the 1D vector
+  let cursor = 0;
+  for (let mi = 0; mi < maps.length; mi++) {
+    const m = maps[mi];
+    const sliceLen = m.rows * m.cols;
+    const endIdx = Math.min(count - 1, cursor + sliceLen - 1);
+    if (cursor < count && endIdx >= cursor) {
+      const bStart = bars[cursor];
+      const bEnd = bars[endIdx];
+      const sx = m.x + m.cols * m.cell + 4;
+      const dx = bStart.x - 4;
+      const midX = (sx + dx) * 0.5;
+      ctx.strokeStyle = mi % 2 === 0 ? "rgba(47, 93, 138, 0.30)" : "rgba(61, 107, 82, 0.30)";
+      ctx.lineWidth = 1.0;
+      ctx.beginPath();
+      ctx.moveTo(sx, m.y);
+      ctx.quadraticCurveTo(midX, m.y, dx, bStart.y);
+      ctx.moveTo(sx, m.y + m.rows * m.cell);
+      ctx.quadraticCurveTo(midX, m.y + m.rows * m.cell, dx, bEnd.y + bEnd.h);
+      ctx.stroke();
+
+      // Tiny map slice tag beside destination range
+      ctx.fillStyle = C.inkFaint;
+      ctx.font = `600 8px ${FONT_MONO}`;
+      ctx.textAlign = "right";
+      ctx.textBaseline = "middle";
+      ctx.fillText(`M${m.ch + 1}`, dx - 3, (bStart.y + bEnd.y + bEnd.h) * 0.5);
+    }
+    cursor += sliceLen;
+  }
+
+  // 2. Smooth animated gliding cell wave (row-major unroll from 2D maps -> 1D slots)
+  const hoverIdx = (activeCell && activeCell.nodeIndex === flatItem.index && Number.isInteger(activeCell.i))
+    ? clamp(activeCell.i, 0, count - 1)
+    : -1;
+
+  if (hoverIdx >= 0) {
+    const src = srcCells[hoverIdx];
+    const dst = bars[hoverIdx];
+    const midX = (src.x + dst.x) * 0.5;
+    const midY = (src.y + dst.y) * 0.5;
+    ctx.strokeStyle = C.ochre;
+    ctx.lineWidth = 1.9;
+    ctx.beginPath();
+    ctx.moveTo(src.x, src.y);
+    ctx.quadraticCurveTo(midX, midY, dst.x, dst.y + dst.h * 0.5);
+    ctx.stroke();
+    ctx.strokeRect(src.x - src.cell * 0.5, src.y - src.cell * 0.5, src.cell, src.cell);
+  } else if (animPlaying) {
+    // 6-cell silky wave gliding continuously along the unroll order
+    const waveLen = 6;
+    const headPos = (timeSec * 2.6) % count;
+    for (let k = 0; k < waveLen; k++) {
+      const idx = (Math.floor(headPos) - k + count) % count;
+      const frac = clamp((headPos - Math.floor(headPos) + k) / waveLen, 0, 1);
+      // Smooth ease-in-out
+      const t = frac < 0.5 ? 2 * frac * frac : 1 - Math.pow(-2 * frac + 2, 2) / 2;
+      const src = srcCells[idx];
+      const dst = bars[idx];
+      const tx = dst.x + dst.w * 0.5;
+      const ty = dst.y + dst.h * 0.5;
+      const midX = (src.x + tx) * 0.5;
+      const midY = (src.y + ty) * 0.5 - 12;
+      const inv = 1 - t;
+      const gx = inv * inv * src.x + 2 * inv * t * midX + t * t * tx;
+      const gy = inv * inv * src.y + 2 * inv * t * midY + t * t * ty;
+      const gw = src.cell + (dst.w - src.cell) * t;
+      const gh = src.cell + (dst.h - src.cell) * t;
+
+      // Subtle guide arc for lead cell
+      if (k === 0) {
+        ctx.strokeStyle = C.ochre;
+        ctx.globalAlpha = 0.55;
+        ctx.lineWidth = 1.25;
+        ctx.beginPath();
+        ctx.moveTo(src.x, src.y);
+        ctx.quadraticCurveTo(midX, midY, tx, ty);
+        ctx.stroke();
+        ctx.strokeRect(src.x - src.cell * 0.5, src.y - src.cell * 0.5, src.cell, src.cell);
+        ctx.strokeRect(dst.x, dst.y, dst.w, dst.h);
+      }
+
+      const f = divFill(src.val, scaleMax);
+      ctx.globalAlpha = 1 - k * 0.13;
+      ctx.fillStyle = f.bg;
+      ctx.fillRect(gx - gw * 0.5, gy - gh * 0.5, gw, gh);
+      ctx.strokeStyle = k === 0 ? C.ochre : C.ink;
+      ctx.lineWidth = k === 0 ? 1.6 : 0.8;
+      ctx.strokeRect(gx - gw * 0.5, gy - gh * 0.5, gw, gh);
+    }
+  }
   ctx.restore();
 }
 
