@@ -669,13 +669,6 @@ export function render({
   const convPhase = animPlaying && !activeCell ? getConvPhase(timeSec) : { phase: "sweep", localT: 0.35, rawT: 0.5, label: "2. Sweep Filter" };
   const effStepKey = stepKey ?? probeResult?.step ?? 0;
 
-  // High-level overview LOD when zoomed out (replaces tiny unreadable detail with clean step blocks)
-  if (zoom < 0.28) {
-    drawOverviewBlocks(ctx, scene, zoom, example, probeResult, activeCell);
-    ctx.restore();
-    return;
-  }
-
   // 1. Per-channel horizontal solid lane rails
   for (const rail of scene.laneRails || []) {
     if (rail.y1 < visTop && rail.y2 < visTop) continue;
@@ -1028,78 +1021,6 @@ function drawSlabLabel(ctx, slab, text) {
   const off = (slab.slices.length - 1) * slab.depthStep;
   ctx.fillText(text, slab.x + (slab.w + off) * 0.5, slab.y + slab.h + 10);
   ctx.restore();
-}
-
-function drawOverviewBlocks(ctx, scene, zoom, example, probeResult, activeCell) {
-  const items = scene.items || [];
-  if (!items.length) return;
-  const blockH = Math.max(150, Math.min(280, (scene.bounds?.maxY - scene.bounds?.minY || 400) * 0.32));
-  const blockY = -blockH * 0.5;
-  const invZ = 1 / Math.max(0.05, zoom);
-
-  // Connect consecutive blocks with calm solid arrows
-  for (let i = 1; i < items.length; i++) {
-    const a = items[i - 1];
-    const b = items[i];
-    drawAnimatedTrace(ctx, a.x + a.w + 8, 0, b.x - 8, 0, C.slate, 1.8 * invZ * 0.55, 10 * invZ * 0.55);
-  }
-
-  for (const item of items) {
-    const bw = Math.max(110, item.w);
-    const bx = item.x + (item.w - bw) * 0.5;
-    const isSel = activeCell && activeCell.nodeIndex === item.index;
-    const info = stepDescriptiveTitle(item.layer, item.op);
-    const accent =
-      item.op === "input" || item.op === "softmax"
-        ? C.sage
-        : item.op === "conv" || item.op === "linear" || item.op === "head"
-          ? C.slate
-          : item.op === "pool" || item.op === "activation"
-            ? C.ochre
-            : C.inkMuted;
-
-    ctx.save();
-    ctx.fillStyle = C.paperCell;
-    ctx.strokeStyle = isSel ? C.ochre : C.ruleStrong;
-    ctx.lineWidth = (isSel ? 2.5 : 1.3) * invZ;
-    ctx.fillRect(bx, blockY, bw, blockH);
-    ctx.strokeRect(bx, blockY, bw, blockH);
-
-    // Accent bar along top edge
-    ctx.fillStyle = isSel ? C.ochre : accent;
-    ctx.fillRect(bx, blockY, bw, Math.max(6, blockH * 0.06));
-
-    const cx = bx + bw * 0.5;
-    const titlePx = clamp(12.5 * invZ, 10, 46);
-    const subPx = clamp(10 * invZ, 8.5, 34);
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-
-    ctx.fillStyle = accent;
-    ctx.font = `700 ${titlePx * 0.85}px ${FONT_MONO}`;
-    ctx.fillText(`STEP ${item.index + 1}`, cx, -blockH * 0.22);
-
-    ctx.fillStyle = C.ink;
-    ctx.font = `700 ${titlePx}px ${FONT_SANS}`;
-    ctx.fillText(info.title, cx, 0);
-
-    ctx.fillStyle = C.inkMuted;
-    ctx.font = `500 ${subPx}px ${FONT_MONO}`;
-    ctx.fillText(fmtShape(item.layer?.output_shape), cx, blockH * 0.24);
-
-    if (item.op === "input" && example?.label !== undefined && example?.label !== null) {
-      ctx.fillStyle = C.sage;
-      ctx.font = `700 ${subPx}px ${FONT_MONO}`;
-      ctx.fillText(`True: ${example.label}`, cx, blockY - 12 * invZ);
-    } else if (item.op === "softmax" && probeResult) {
-      const pred = probeResult.prediction;
-      const ok = example?.label !== undefined && example?.label !== null && Number(pred) === Number(example.label);
-      ctx.fillStyle = example?.label !== undefined && example?.label !== null ? (ok ? C.sage : C.vermilion) : C.slate;
-      ctx.font = `700 ${subPx}px ${FONT_MONO}`;
-      ctx.fillText(`Guess ${pred}`, cx, blockY - 12 * invZ);
-    }
-    ctx.restore();
-  }
 }
 
 function drawIsoSlab(ctx, slab, maxAbs, zoom, prism, spread = 1.0) {
