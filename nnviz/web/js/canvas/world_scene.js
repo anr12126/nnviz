@@ -151,30 +151,21 @@ export function getConvPhase(timeSec = 0) {
   return { phase: "emit", localT: (rawT - 0.82) / 0.18, rawT, label: "3. Emit Output" };
 }
 
-function drawAnimatedTrace(ctx, x1, y1, x2, y2, color, lw, head, timeSec, phaseOffset = 0, animPlaying = true) {
+function drawAnimatedTrace(ctx, x1, y1, x2, y2, color, lw, head) {
+  // Calm, crisp solid hairline connector (no distracting marching dashes)
   ctx.save();
-  ctx.strokeStyle = C.rule;
-  ctx.lineWidth = lw;
+  ctx.strokeStyle = C.ruleStrong;
+  ctx.globalAlpha = 0.72;
+  ctx.lineWidth = Math.max(0.85, lw * 0.85);
   ctx.beginPath();
   ctx.moveTo(x1, y1);
   ctx.lineTo(x2, y2);
   ctx.stroke();
 
-  if (animPlaying) {
-    ctx.strokeStyle = color;
-    ctx.lineWidth = lw * 1.15;
-    ctx.setLineDash([10, 14]);
-    ctx.lineDashOffset = -((Number(timeSec) || 0) * 42 + phaseOffset * 24);
-    ctx.beginPath();
-    ctx.moveTo(x1, y1);
-    ctx.lineTo(x2, y2);
-    ctx.stroke();
-    ctx.setLineDash([]);
-  }
-
   // Crisp small arrowhead at destination
   const ang = Math.atan2(y2 - y1, x2 - x1);
-  ctx.fillStyle = animPlaying ? color : C.ruleStrong;
+  ctx.fillStyle = color;
+  ctx.globalAlpha = 0.65;
   ctx.beginPath();
   ctx.moveTo(x2, y2);
   ctx.lineTo(x2 - head * Math.cos(ang - 0.52), y2 - head * Math.sin(ang - 0.52));
@@ -395,7 +386,7 @@ export function buildLayout(layers, { detail = "full" } = {}) {
         item.hiddenDepth = Math.max(0, inCh - depthSlicesK);
         subX += kW + kOff + 60;
       } else {
-        // 2D kernel matrices aligned to channel lanes (NO hidden 8-cap!)
+        // Every 2D kernel matrix aligned directly beside the output row it produces
         const showK = Math.min(kTiles.length || 1, caps.maps, showM);
         const kCell = clamp(76 / Math.max(kRows, kCols, 1), 12, 22);
         const kW = kCols * kCell;
@@ -407,6 +398,21 @@ export function buildLayout(layers, { detail = "full" } = {}) {
           }
         }
         subX += kW + 52;
+      }
+
+      // Also place each output channel's kernel thumbnail beside its row for 3D conv
+      if (is3DConv && kTiles.length > 0) {
+        const kCell = clamp(56 / Math.max(kRows, kCols, 1), 10, 18);
+        const kW = kCols * kCell;
+        const kH = kRows * kCell;
+        const showK = Math.min(kTiles.length, caps.maps, showM);
+        for (let i = 0; i < showK; i++) {
+          const cy = firstCenterY + i * lanePitch;
+          if (kTiles[i]) {
+            item.kernels.push({ ch: i, grid: kTiles[i], x: subX, y: cy - kH * 0.5, rows: kRows, cols: kCols, cell: kCell, centerY: cy });
+          }
+        }
+        subX += kW + 38;
       }
 
       // Single-column output feature maps aligned to horizontal channel lanes
@@ -767,47 +773,48 @@ export function render({
         ac = maxStepsC - 1;
       }
 
-      const stackSpread = convPhase.phase === "stack" ? 1.0 + (1.0 - convPhase.localT) * 1.2 : 1.0;
-      drawIsoSlab(ctx, item.slabIn, scaleMax, zoom, { r: ar, c: ac, h: kRows, w: kCols }, stackSpread);
-      drawSlabLabel(ctx, item.slabIn, `Input ${item.slabIn.totalDepth}×${item.slabIn.rows}×${item.slabIn.cols}`);
+      const stackSpread = 1.0; // Steady 3D slab (stacking animation removed for calm clarity)
+      const inMax = colorMode === "global" ? globalMax : Math.max(0.05, slabMaxAbs(item.slabIn.slices));
+      drawIsoSlab(ctx, item.slabIn, inMax, zoom, { r: ar, c: ac, h: kRows, w: kCols }, stackSpread);
+      drawSlabLabel(ctx, item.slabIn, `Input Volume (${item.slabIn.totalDepth}×${item.slabIn.rows}×${item.slabIn.cols})`);
 
       drawIsoSlab(ctx, item.slabK, Math.max(0.05, slabMaxAbs(item.slabK.slices)), zoom, null, 1.0);
-      drawSlabLabel(ctx, item.slabK, `Kernel ${item.slabK.totalDepth}×${kRows}×${kCols}${item.hiddenDepth ? ` (+${item.hiddenDepth} hidden)` : ""}`);
+      drawSlabLabel(ctx, item.slabK, `3D Filter (${item.slabK.totalDepth}×${kRows}×${kCols})${item.hiddenDepth ? ` (+${item.hiddenDepth} hidden)` : ""}`);
 
       if (outMap) {
         const kxEnd = item.slabK.x + item.slabK.w + (item.slabK.slices.length - 1) * item.slabK.depthStep + 10;
-        drawAnimatedTrace(
-          ctx,
-          kxEnd,
-          0,
-          outMap.x - 10,
-          outMap.centerY,
-          convPhase.phase === "emit" ? C.sage : C.ochre,
-          convPhase.phase === "emit" ? 2.2 : 1.6,
-          8,
-          timeSec,
-          0.1,
-          animPlaying
-        );
+        drawAnimatedTrace(ctx, kxEnd, 0, outMap.x - 10, outMap.centerY, C.sage, 1.4, 7);
       }
 
-      // Standardized 3-phase caption below conv slab
+      // Concise sweep caption below conv slab
       ctx.save();
-      ctx.fillStyle = convPhase.phase === "emit" ? C.sage : convPhase.phase === "sweep" ? C.ochre : C.slate;
-      ctx.font = `700 10px ${FONT_MONO}`;
+      ctx.fillStyle = C.ochre;
+      ctx.font = `600 9.5px ${FONT_MONO}`;
       ctx.textAlign = "center";
       ctx.textBaseline = "top";
-      ctx.fillText(convPhase.label, item.x + item.w * 0.5, item.botY - 12);
+      ctx.fillText(animPlaying ? "3D filter sweeping across all input channels" : "Filter paused — hover any cell to inspect", item.x + item.w * 0.5, item.botY - 12);
       ctx.restore();
     }
 
-    // 2D Kernel tiles (for C_in === 1 conv)
-    for (const k of item.kernels) {
+    // Kernel tiles positioned directly beside the output row each kernel produces
+    for (let ki = 0; ki < item.kernels.length; ki++) {
+      const k = item.kernels[ki];
       if (k.y > visBot || k.y + k.rows * k.cell < visTop) continue;
-      drawMatrix2D(ctx, k.grid, k.x, k.y, k.cell, slabMaxAbs([k.grid]), zoom, null, C.ruleStrong);
+      drawMatrix2D(ctx, k.grid, k.x, k.y, k.cell, Math.max(0.05, slabMaxAbs([k.grid])), zoom, null, C.ruleStrong);
+      ctx.save();
+      ctx.fillStyle = C.inkFaint;
+      ctx.font = `600 8px ${FONT_MONO}`;
+      ctx.textAlign = "right";
+      ctx.textBaseline = "middle";
+      ctx.fillText(`F${k.ch + 1}`, k.x - 5, k.centerY);
+      ctx.restore();
+      const pairMap = item.maps[ki];
+      if (pairMap) {
+        drawAnimatedTrace(ctx, k.x + k.cols * k.cell + 4, k.centerY, pairMap.x - 4, pairMap.centerY, C.ochre, 1.0, 5);
+      }
     }
 
-    // Output feature maps (culled vertically for silky 60fps in full mode!)
+    // Output feature maps (per-frame individual heatmap contrast in Per-Layer mode!)
     for (let mi = 0; mi < item.maps.length; mi++) {
       const m = item.maps[mi];
       if (m.y > visBot || m.y + m.rows * m.cell < visTop) continue;
@@ -822,7 +829,17 @@ export function render({
       } else if (activeCell && activeCell.nodeIndex === item.index && activeCell.kind === "mapCell" && activeCell.ch === m.ch) {
         hl = { r: activeCell.r, c: activeCell.c, color: C.sage };
       }
-      drawMatrix2D(ctx, m.grid, m.x, m.y, m.cell, scaleMax, zoom, hl, C.ruleStrong);
+      const frameScaleMax = colorMode === "global" ? globalMax : Math.max(0.05, slabMaxAbs([m.grid]));
+      drawMatrix2D(ctx, m.grid, m.x, m.y, m.cell, frameScaleMax, zoom, hl, C.ruleStrong);
+      if (item.op === "conv" && item.maps.length > 1) {
+        ctx.save();
+        ctx.fillStyle = C.inkFaint;
+        ctx.font = `600 8px ${FONT_MONO}`;
+        ctx.textAlign = "left";
+        ctx.textBaseline = "middle";
+        ctx.fillText(`M${m.ch + 1}`, m.x + m.cols * m.cell + 5, m.centerY);
+        ctx.restore();
+      }
     }
 
     // 1D bars (activation / norm / flatten)
@@ -922,30 +939,57 @@ export function render({
   ctx.restore();
 }
 
+function stepDescriptiveTitle(layer, op) {
+  switch (op) {
+    case "input": return { title: "Input Image", sub: "Raw 28×28 grayscale pixel brightness (0 to 1)" };
+    case "standardize": return { title: "Standardize", sub: "Shifts & scales pixels for steady learning" };
+    case "conv": return { title: "Convolution", sub: "Slides learned filters to spot edges & patterns" };
+    case "pool": return { title: layer?.module_type || "Pooling", sub: "Shrinks maps by keeping the strongest signal" };
+    case "activation": return { title: layer?.module_type || "Activation", sub: "Shapes values (e.g. zeroes negatives)" };
+    case "norm": return { title: layer?.module_type || "Batch Normalization", sub: "Re-centers values around 0" };
+    case "dropout": return { title: layer?.module_type || "Dropout", sub: "Regularizes during training (off in eval)" };
+    case "flatten": return { title: "Flatten", sub: "Unrolls 2D maps into one 1D list" };
+    case "linear": return { title: "Linear Layer", sub: "Weighted sum of clues + bias" };
+    case "head": return { title: "Output Logits (Before Softmax)", sub: "Raw score for each digit 0–9" };
+    case "softmax": return { title: "Softmax Probabilities", sub: "Turns raw scores into percentages (sum = 100%)" };
+    default: return { title: layer?.module_type || layer?.name || "Transform", sub: "Transforms previous step into next stage" };
+  }
+}
+
 function drawLayerHeader(ctx, item, example, probeResult) {
   const cx = item.x + item.w * 0.5;
+  const info = stepDescriptiveTitle(item.layer, item.op);
   ctx.save();
-  ctx.fillStyle = C.ink;
-  ctx.font = `700 12px ${FONT_SANS}`;
   ctx.textAlign = "center";
   ctx.textBaseline = "bottom";
-  ctx.fillText(item.layer?.name || item.op.toUpperCase(), cx, item.topY - 22);
 
+  // Numbered descriptive step badge
+  ctx.fillStyle = item.op === "input" || item.op === "softmax" ? C.sage : C.slate;
+  ctx.font = `700 10.5px ${FONT_MONO}`;
+  ctx.fillText(`Step ${item.index + 1} · ${info.title}`, cx, item.topY - 38);
+
+  // Layer name + shape
+  ctx.fillStyle = C.ink;
+  ctx.font = `600 11px ${FONT_SANS}`;
+  const rawName = item.layer?.name || "";
+  ctx.fillText(`${rawName ? `${rawName}  ·  ` : ""}${fmtShape(item.layer?.output_shape)}`, cx, item.topY - 23);
+
+  // Calm plain-English one-liner
   ctx.fillStyle = C.inkMuted;
-  ctx.font = `500 10px ${FONT_MONO}`;
-  ctx.fillText(fmtShape(item.layer?.output_shape), cx, item.topY - 8);
+  ctx.font = `400 9.5px ${FONT_SANS}`;
+  ctx.fillText(info.sub, cx, item.topY - 9);
 
   if (item.op === "input" && example?.label !== undefined && example?.label !== null) {
     ctx.fillStyle = C.sage;
     ctx.font = `700 11px ${FONT_MONO}`;
-    ctx.fillText(`True: ${example.label}`, cx, item.topY - 38);
+    ctx.fillText(`True: ${example.label}`, cx, item.topY - 54);
   } else if (item.op === "softmax" && probeResult) {
     const pred = probeResult.prediction;
     const hasTruth = example?.label !== undefined && example?.label !== null;
     const ok = hasTruth && Number(pred) === Number(example.label);
     ctx.fillStyle = hasTruth ? (ok ? C.sage : C.vermilion) : C.slate;
     ctx.font = `700 11px ${FONT_MONO}`;
-    ctx.fillText(`Guess ${pred}${hasTruth ? (ok ? " · RIGHT" : " · WRONG") : ""}`, cx, item.topY - 38);
+    ctx.fillText(`Guess ${pred}${hasTruth ? (ok ? " · RIGHT" : " · WRONG") : ""}`, cx, item.topY - 54);
   }
   ctx.restore();
 }
