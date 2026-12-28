@@ -622,7 +622,7 @@ export function render({
       const outR = outMap ? clamp(Math.round((scan.intR / Math.max(1, maxStepsR - 1)) * Math.max(0, outMap.rows - 1)), 0, Math.max(0, outMap.rows - 1)) : 0;
       const outC = outMap ? clamp(Math.round((scan.intC / Math.max(1, maxStepsC - 1)) * Math.max(0, outMap.cols - 1)), 0, Math.max(0, outMap.cols - 1)) : 0;
 
-      // 1. Draw 3D input volume with the SOLID 3D KERNEL BODY intersecting ALL panes simultaneously
+      // 1. Draw 3D input volume (stacked output maps from previous layer!) with solid 3D kernel intersecting ALL panes
       const inMaxAbs = colorMode === "global" ? globalMax : Math.max(0.05, slabMaxAbs(item.slabIn.slices));
       const kMaxAbs = Math.max(0.05, slabMaxAbs(item.slabK.slices));
       drawIsoSlab(ctx, item.slabIn, inMaxAbs, zoom, {
@@ -633,11 +633,11 @@ export function render({
         kernelSlices: item.slabK.slices,
         kernelMaxAbs: kMaxAbs,
       });
-      drawSlabLabel(ctx, item.slabIn, `Input ${item.slabIn.totalDepth}×${item.slabIn.rows}×${item.slabIn.cols} ∩ Kernel`);
+      drawSlabLabel(ctx, item.slabIn, `Stacked Input (${item.slabIn.totalDepth} maps · ${item.slabIn.rows}×${item.slabIn.cols})`);
 
-      // 2. Calm standalone 3D kernel reference stack (exact weights across depth)
+      // 2. Standalone 3D filter stack reference (all input channels combined into 1 output map)
       drawIsoSlab(ctx, item.slabK, kMaxAbs, zoom, null, { isKernel: true });
-      drawSlabLabel(ctx, item.slabK, `Kernel ${item.slabK.totalDepth}×${kRows}×${kCols}${item.hiddenDepth ? ` (+${item.hiddenDepth})` : ""}`);
+      drawSlabLabel(ctx, item.slabK, `3D Filter (${item.slabK.totalDepth}×${kRows}×${kCols}) → 1 Map${item.hiddenDepth ? ` (+${item.hiddenDepth} hidden)` : ""}`);
 
       // Clean "×" badge between intersecting volume and kernel reference
       const midIKx = (item.slabIn.x + item.slabIn.w + (item.slabIn.slices.length - 1) * item.slabIn.depthStep + item.slabK.x) * 0.5;
@@ -676,43 +676,57 @@ export function render({
       }
     }
 
-    // 2D Kernel tiles (for C_in === 1 conv) with live gliding projection to Output map
+    // 2D Kernel tiles (for C_in === 1 conv): animate which kernel k produces output map k
     if (item.kernels.length > 0) {
-      const k0 = item.kernels[0];
-      const outMap = item.maps[0];
-      for (let ki = 0; ki < item.kernels.length; ki++) {
+      const kCount = item.kernels.length;
+      const activeK = (animPlaying && !activeCell) ? Math.floor(timeSec * 0.28) % kCount : 0;
+      const kActive = item.kernels[activeK];
+      const outMap = item.maps[activeK] || item.maps[0];
+      for (let ki = 0; ki < kCount; ki++) {
         const k = item.kernels[ki];
-        const isPrimary = ki === 0;
+        const isCurrent = ki === activeK;
         ctx.save();
-        if (isPrimary) {
-          ctx.fillStyle = C.paperCell;
-          ctx.strokeStyle = C.ochre;
-          ctx.lineWidth = 1.6;
-          ctx.fillRect(k.x - 2, k.y - 2, k.cols * k.cell + 4, k.rows * k.cell + 4);
-          ctx.strokeRect(k.x - 2, k.y - 2, k.cols * k.cell + 4, k.rows * k.cell + 4);
-        }
+        ctx.fillStyle = C.paperCell;
+        ctx.strokeStyle = isCurrent ? C.ochre : C.rule;
+        ctx.lineWidth = isCurrent ? 2.0 : 0.9;
+        ctx.fillRect(k.x - 2, k.y - 2, k.cols * k.cell + 4, k.rows * k.cell + 4);
+        ctx.strokeRect(k.x - 2, k.y - 2, k.cols * k.cell + 4, k.rows * k.cell + 4);
+        ctx.fillStyle = isCurrent ? C.ochre : C.inkFaint;
+        ctx.font = `700 8px ${FONT_MONO}`;
+        ctx.textAlign = "right";
+        ctx.textBaseline = "middle";
+        ctx.fillText(`F${ki + 1}`, k.x - 6, k.y + k.rows * k.cell * 0.5);
         ctx.restore();
-        drawMatrix2D(ctx, k.grid, k.x, k.y, k.cell, slabMaxAbs([k.grid]), zoom, null, isPrimary ? C.ink : C.ruleStrong);
+        drawMatrix2D(ctx, k.grid, k.x, k.y, k.cell, slabMaxAbs([k.grid]), zoom, null, isCurrent ? C.ink : C.ruleStrong);
+        // Subtle 1-to-1 arrow tying each filter F(k) to its own output map M(k)
+        const pairMap = item.maps[ki];
+        if (pairMap) {
+          drawArrow(
+            ctx,
+            k.x + k.cols * k.cell + 5,
+            k.y + k.rows * k.cell * 0.5,
+            pairMap.x - 5,
+            pairMap.y + pairMap.rows * pairMap.cell * 0.5,
+            isCurrent ? C.ochre : C.ruleStrong,
+            isCurrent ? 1.8 : 0.9,
+            isCurrent ? 7 : 5
+          );
+        }
       }
-      if (outMap) {
-        const maxStepsR = Math.max(1, outMap.rows);
-        const maxStepsC = Math.max(1, outMap.cols);
-        const scan = computeSmoothScan(timeSec, maxStepsR, maxStepsC, animPlaying && !activeCell, activeCell, item.index);
-        const dstX = outMap.x + scan.c * outMap.cell;
-        const dstY = outMap.y + scan.r * outMap.cell;
-        drawProjectionFrustum(
-          ctx,
-          { x: k0.x, y: k0.y, w: k0.cols * k0.cell, h: k0.rows * k0.cell },
-          { x: dstX, y: dstY, w: outMap.cell, h: outMap.cell },
-          C.sage,
-          0.52
-        );
-        const midX = (k0.x + k0.cols * k0.cell + outMap.x) * 0.5;
-        drawOpBadge(ctx, midX, outMap.y + outMap.rows * outMap.cell * 0.5, "=", C.sage);
-        item._animOutHL = { r: scan.intR, c: scan.intC, color: C.sage };
+      if (outMap && kActive) {
+        const scan = computeSmoothScan(timeSec, Math.max(1, outMap.rows), Math.max(1, outMap.cols), animPlaying && !activeCell, activeCell, item.index);
+        item._animOutHL = { r: scan.intR, c: scan.intC, color: C.sage, ch: outMap.ch };
         const outVal = Number(outMap.grid?.[scan.intR]?.[scan.intC] ?? 0);
-        const biasVal = Array.isArray(item.layer?.bias_slice) ? Number(item.layer.bias_slice[0] ?? 0) : 0;
+        const biasVal = Array.isArray(item.layer?.bias_slice) ? Number(item.layer.bias_slice[activeK] ?? 0) : 0;
         drawLiveConvEquation(ctx, item, outVal, biasVal);
+        // Clear concise label directly under active filter pair
+        ctx.save();
+        ctx.fillStyle = C.ochre;
+        ctx.font = `700 9px ${FONT_MONO}`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "top";
+        ctx.fillText(`Filter F${activeK + 1} → Map M${activeK + 1}  (stacked as ${item.layer?.total_out || item.maps.length} channels)`, item.x + item.w * 0.5, item.botY + 54);
+        ctx.restore();
       }
     }
 
@@ -720,7 +734,7 @@ export function render({
     for (let mi = 0; mi < item.maps.length; mi++) {
       const m = item.maps[mi];
       let hl = null;
-      if (item.op === "conv" && mi === 0 && item._animOutHL && !activeCell) {
+      if (item.op === "conv" && item._animOutHL && m.ch === (item._animOutHL.ch ?? 0) && !activeCell) {
         hl = item._animOutHL;
       } else if (item.op === "pool" && animPlaying && !activeCell && mi === 0) {
         const scan = computeSmoothScan(timeSec, Math.max(1, m.rows), Math.max(1, m.cols), true, null, item.index);
@@ -728,7 +742,16 @@ export function render({
       } else if (activeCell && activeCell.nodeIndex === item.index && activeCell.kind === "mapCell" && activeCell.ch === m.ch) {
         hl = { r: activeCell.r, c: activeCell.c, color: C.sage };
       }
-      drawMatrix2D(ctx, m.grid, m.x, m.y, m.cell, scaleMax, zoom, hl, C.ruleStrong);
+      drawMatrix2D(ctx, m.grid, m.x, m.y, m.cell, scaleMax, zoom, hl, hl ? C.ochre : C.ruleStrong);
+      if (item.op === "conv" && item.maps.length > 1) {
+        ctx.save();
+        ctx.fillStyle = hl ? C.sage : C.inkFaint;
+        ctx.font = `600 8px ${FONT_MONO}`;
+        ctx.textAlign = "left";
+        ctx.textBaseline = "middle";
+        ctx.fillText(`M${mi + 1}`, m.x + m.cols * m.cell + 5, m.y + m.rows * m.cell * 0.5);
+        ctx.restore();
+      }
     }
 
     // 1D bars (activation / norm / flatten)
