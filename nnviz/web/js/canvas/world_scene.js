@@ -642,8 +642,9 @@ export function render({
   }
 
   const zoom = Number(camera?.zoom) || 1;
-  const cx = width * 0.5 + (Number(camera?.x) || 0) * zoom;
-  const cy = height * 0.5 + (Number(camera?.y) || 0) * zoom;
+  // Must match Camera.worldToScreen: screen = (world - camera) * zoom + viewport * 0.5
+  const cx = width * 0.5 - (Number(camera?.x) || 0) * zoom;
+  const cy = height * 0.5 - (Number(camera?.y) || 0) * zoom;
   ctx.translate(cx, cy);
   ctx.scale(zoom, zoom);
 
