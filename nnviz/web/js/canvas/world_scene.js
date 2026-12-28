@@ -544,11 +544,33 @@ export function buildLayout(layers, { detail = "full" } = {}) {
         const maxSrcY = Math.max(...srcs.map((s) => s.y));
         const minDstY = Math.min(...item.neurons.map((n) => n.y));
         const maxDstY = Math.max(...item.neurons.map((n) => n.y));
-        const bx = srcs[0].x + 14;
-        const bw = Math.max(24, item.neurons[0].x - item.neurons[0].r - 14 - bx);
-        const by = Math.min(minSrcY, minDstY);
-        const bh = Math.max(40, Math.max(maxSrcY, maxDstY) - by);
-        item.heatmapBox = { x: bx, y: by, w: bw, h: bh };
+        const leftEdge = srcs[0].x + 18;
+        const rightEdge = item.neurons[0].x - item.neurons[0].r - 18;
+        const availW = Math.max(40, rightEdge - leftEdge);
+        const availH = Math.min(Math.max(120, Math.max(maxSrcY, maxDstY) - Math.min(minSrcY, minDstY)), 360);
+        const wRows = wSlice.length || item.neurons.length;
+        const wCols = wSlice[0]?.length || srcs.length;
+        const aspect = clamp(wCols / Math.max(1, wRows), 0.35, 3.0);
+        let bw = availW;
+        let bh = bw / aspect;
+        if (bh > availH) {
+          bh = availH;
+          bw = bh * aspect;
+        }
+        const bx = leftEdge + (availW - bw) * 0.5;
+        const by = -bh * 0.5;
+        item.heatmapBox = {
+          x: bx,
+          y: by,
+          w: bw,
+          h: bh,
+          srcX: srcs[0].x,
+          srcMinY: minSrcY,
+          srcMaxY: maxSrcY,
+          dstX: item.neurons[0].x - item.neurons[0].r,
+          dstMinY: minDstY,
+          dstMaxY: maxDstY,
+        };
       }
 
       // Skip materializing dense edge arrays when way too huge (heatmap handles overview!)
@@ -722,6 +744,21 @@ export function render({
         if (hm) {
           const hb = item.heatmapBox;
           ctx.save();
+          // Subtle converging drafting brackets linking full neuron columns into the proportional W heatmap
+          if (Number.isFinite(hb.srcX) && Number.isFinite(hb.dstX)) {
+            ctx.strokeStyle = C.rule;
+            ctx.lineWidth = 0.9;
+            ctx.beginPath();
+            ctx.moveTo(hb.srcX, hb.srcMinY);
+            ctx.lineTo(hb.x, hb.y);
+            ctx.moveTo(hb.srcX, hb.srcMaxY);
+            ctx.lineTo(hb.x, hb.y + hb.h);
+            ctx.moveTo(hb.x + hb.w, hb.y);
+            ctx.lineTo(hb.dstX, hb.dstMinY);
+            ctx.moveTo(hb.x + hb.w, hb.y + hb.h);
+            ctx.lineTo(hb.dstX, hb.dstMaxY);
+            ctx.stroke();
+          }
           ctx.imageSmoothingEnabled = false;
           ctx.drawImage(hm.canvas, hb.x, hb.y, hb.w, hb.h);
           ctx.strokeStyle = C.ruleStrong;
