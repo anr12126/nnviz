@@ -711,10 +711,10 @@ export function render({
     const scaleMax = colorMode === "global" ? globalMax : layerMaxAbs(item.layer);
     drawLayerHeader(ctx, item, example, probeResult);
 
-    // Weight heatmap OR individual lines for Linear / Head layers
+    // Weight heatmap OR batched individual lines for Linear / Head layers (zero lag at any zoom!)
     if ((item.op === "linear" || item.op === "head") && (item.weightSlice || item.edges.length > 0)) {
-      const isFocused = Boolean(activeCell && activeCell.nodeIndex === item.index);
-      const useHeatmap = !isFocused && item.heatmapBox && item.weightSlice && (zoom < 2.2 || item.edges.length > 500 || item.edges.length === 0);
+      const isFocused = Boolean(activeCell && activeCell.nodeIndex === item.index && activeCell.kind === "neuron");
+      const useHeatmap = Boolean(item.heatmapBox && item.weightSlice && (item.edges.length > 200 || zoom < 2.0 || item.edges.length === 0));
 
       if (useHeatmap) {
         const key = `${effStepKey}:${item.index}:${item.layer?.id || item.layer?.name || item.op}`;
@@ -734,25 +734,58 @@ export function render({
           ctx.fillText(`W (${hm.rows}×${hm.cols})`, hb.x + hb.w * 0.5, hb.y - 5);
           ctx.restore();
         }
-      } else if (item.edges.length > 0) {
-        let maxW = 0.01;
-        for (const e of item.edges) maxW = Math.max(maxW, Math.abs(e.w));
-        for (const e of item.edges) {
-          if (Math.max(e.y1, e.y2) < visTop || Math.min(e.y1, e.y2) > visBot) continue;
-          const match =
-            !isFocused ||
-            (activeCell.kind === "neuron" && e.dstIdx === activeCell.idx) ||
-            (activeCell.kind === "edge" && e.srcIdx === activeCell.srcIdx && e.dstIdx === activeCell.dstIdx);
-          const norm = clamp(Math.abs(e.w) / maxW, 0.06, 1);
-          ctx.strokeStyle = e.w >= 0 ? C.slate : C.vermilion;
-          ctx.globalAlpha = isFocused ? (match ? 0.92 : 0.05) : (0.14 + norm * 0.44);
-          ctx.lineWidth = isFocused && match ? 1.4 + norm * 2.2 : 0.6 + norm * 1.6;
-          ctx.beginPath();
+      }
+
+      if (isFocused && item.edges.length > 0) {
+        // Draw at most top 24 strongest edges for the focused neuron (2 batched strokes = instant 60fps!)
+        const dstEdges = item.edges
+          .filter((e) => e.dstIdx === activeCell.idx)
+          .sort((a, b) => Math.abs(b.w) - Math.abs(a.w))
+          .slice(0, 24);
+        ctx.save();
+        ctx.lineWidth = 1.6;
+        ctx.globalAlpha = 0.85;
+        ctx.strokeStyle = C.slate;
+        ctx.beginPath();
+        for (const e of dstEdges) {
+          if (e.w < 0) continue;
           ctx.moveTo(e.x1, e.y1);
           ctx.lineTo(e.x2, e.y2);
-          ctx.stroke();
         }
-        ctx.globalAlpha = 1;
+        ctx.stroke();
+        ctx.strokeStyle = C.vermilion;
+        ctx.beginPath();
+        for (const e of dstEdges) {
+          if (e.w >= 0) continue;
+          ctx.moveTo(e.x1, e.y1);
+          ctx.lineTo(e.x2, e.y2);
+        }
+        ctx.stroke();
+        ctx.restore();
+      } else if (!useHeatmap && item.edges.length > 0) {
+        // Small layer (<= 200 edges) zoomed in: crisp 2-path batched slate/vermilion lines
+        ctx.save();
+        ctx.lineWidth = 0.9;
+        ctx.globalAlpha = 0.34;
+        ctx.strokeStyle = C.slate;
+        ctx.beginPath();
+        for (const e of item.edges) {
+          if (e.w < 0) continue;
+          if (Math.max(e.y1, e.y2) < visTop || Math.min(e.y1, e.y2) > visBot) continue;
+          ctx.moveTo(e.x1, e.y1);
+          ctx.lineTo(e.x2, e.y2);
+        }
+        ctx.stroke();
+        ctx.strokeStyle = C.vermilion;
+        ctx.beginPath();
+        for (const e of item.edges) {
+          if (e.w >= 0) continue;
+          if (Math.max(e.y1, e.y2) < visTop || Math.min(e.y1, e.y2) > visBot) continue;
+          ctx.moveTo(e.x1, e.y1);
+          ctx.lineTo(e.x2, e.y2);
+        }
+        ctx.stroke();
+        ctx.restore();
       }
     }
 
@@ -1163,8 +1196,8 @@ export function hitTest(scene, wx, wy, zoom = 1) {
       }
     }
 
-    // 2. Weight edges
-    if (item.edges.length <= 500 || zoom >= 2.2) {
+    // 2. Weight edges (skip expensive per-edge hit-test on dense layers > 200 edges)
+    if (item.edges.length <= 200) {
       const tol = Math.max(3, 6 / Math.max(0.3, zoom));
       for (const e of item.edges) {
         if (distToSeg(wx, wy, e.x1, e.y1, e.x2, e.y2) <= tol) {
