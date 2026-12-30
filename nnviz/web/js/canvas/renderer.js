@@ -1,11 +1,29 @@
 /**
  * Pure DPR-scaled Canvas2D infinite-zoom renderer driving `WorldScene` exclusively.
- * Zero WebGL hacks, zero layer boxes — real world-space matrices, kernels, neurons,
- * cross-layer trace links, and color-coded formula tooltips on warm drafting paper.
+ * Zero WebGL hacks, zero animations — renders strictly on demand for silky performance
+ * and 0% idle CPU/GPU usage on warm drafting paper.
  */
 import { Camera } from "../camera.js";
 import { WorldScene } from "./world_scene.js";
 import { DagTooltip } from "./tooltips.js";
+
+function sameHit(a, b) {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.nodeIndex === b.nodeIndex &&
+    a.kind === b.kind &&
+    a.idx === b.idx &&
+    a.srcIdx === b.srcIdx &&
+    a.dstIdx === b.dstIdx &&
+    a.slab === b.slab &&
+    a.depth === b.depth &&
+    a.ch === b.ch &&
+    a.r === b.r &&
+    a.c === b.c &&
+    a.i === b.i
+  );
+}
 
 export class GraphRenderer {
   constructor({
@@ -15,8 +33,6 @@ export class GraphRenderer {
     onSelectLayer,
     onCameraChange,
     colorMode = "layer",
-    animPlaying = true,
-    animSpeed = 4.0,
   }) {
     this.container = container;
     this.dagCanvas = dagCanvas;
@@ -32,8 +48,6 @@ export class GraphRenderer {
     this.example = null;
     this.detail = "full";
     this.colorMode = colorMode;
-    this.animPlaying = Boolean(animPlaying);
-    this.animSpeed = Math.max(0.25, Math.min(100, Number(animSpeed) || 4.0));
     this.hoveredHit = null;
     this.lockedHit = null;
 
@@ -45,22 +59,33 @@ export class GraphRenderer {
     this._lastPointer = { x: 0, y: 0 };
     this._rafId = null;
     this._lastTs = 0;
-    this._timeSec = 0;
+    this._dirty = true;
     this._active = true;
     this._hasFitted = false;
     this._userMovedCamera = false;
 
     this._bindEvents();
     this.resize();
-    this._startLoop();
+  }
+
+  requestRender() {
+    this._dirty = true;
+    if (!this._active || this._rafId !== null) return;
+    this._lastTs = performance.now();
+    this._rafId = requestAnimationFrame(this._tick);
   }
 
   setActive(active) {
     this._active = Boolean(active);
     if (!this._active) {
       this.tooltip.hide();
+      if (this._rafId !== null) {
+        cancelAnimationFrame(this._rafId);
+        this._rafId = null;
+      }
     } else {
       this.resize();
+      this.requestRender();
     }
   }
 
@@ -92,25 +117,17 @@ export class GraphRenderer {
         }
       });
     }
+    this.requestRender();
   }
 
   setColorMode(mode) {
     this.colorMode = mode === "layer" ? "layer" : "global";
-  }
-
-  setAnimPlaying(playing) {
-    this.animPlaying = Boolean(playing);
-  }
-
-  setAnimSpeed(speed) {
-    const val = Number(speed);
-    if (Number.isFinite(val) && val > 0) {
-      this.animSpeed = Math.max(0.25, Math.min(100, val));
-    }
+    this.requestRender();
   }
 
   clearLock() {
     this.lockedHit = null;
+    this.requestRender();
   }
 
   fitAll(immediate = false) {
@@ -126,6 +143,7 @@ export class GraphRenderer {
     const maxY = b.maxY ?? (minY + (b.h ?? 100));
     this.camera.fitRect(minX, minY, maxX, maxY, 48, immediate, 2.2);
     this._emitCamera();
+    this.requestRender();
   }
 
   focusLayer(index, immediate = false) {
@@ -138,11 +156,13 @@ export class GraphRenderer {
     const maxY = (Number.isFinite(item.botY) ? item.botY : (item.h ?? 120) * 0.5) + 36;
     this.camera.fitRect(minX, minY, maxX, maxY, 64, immediate, 6.0);
     this._emitCamera();
+    this.requestRender();
   }
 
   zoomStep(factor) {
     this.camera.zoomAt(this._width * 0.5, this._height * 0.5, factor, false);
     this._emitCamera();
+    this.requestRender();
   }
 
   resize() {
@@ -165,6 +185,7 @@ export class GraphRenderer {
       this.fitAll(true);
       this._hasFitted = true;
     }
+    this.requestRender();
   }
 
   _emitCamera() {
@@ -211,6 +232,7 @@ export class GraphRenderer {
         this.camera.panBy(dx, dy, true);
         this._lastPointer = { x: evt.clientX, y: evt.clientY };
         this.tooltip.hide();
+        this.requestRender();
         return;
       }
     };
@@ -220,14 +242,22 @@ export class GraphRenderer {
       if (this._isPanning) return;
       const pos = this._getLocalPos(evt);
       if (!this.scene) {
-        this.hoveredHit = null;
+        if (this.hoveredHit !== null) {
+          this.hoveredHit = null;
+          this.requestRender();
+        }
         this.tooltip.hide();
         return;
       }
 
       const world = this.camera.screenToWorld(pos.x, pos.y);
       const hit = this.world.hitTest(this.scene, world.x, world.y, this.camera.zoom, this.lockedHit);
-      this.hoveredHit = hit;
+      if (!sameHit(this.hoveredHit, hit)) {
+        this.hoveredHit = hit;
+        this.requestRender();
+      } else {
+        this.hoveredHit = hit;
+      }
 
       if (hit?.formulaInfo) {
         this.container.classList.add("is-hover-node");
@@ -252,23 +282,13 @@ export class GraphRenderer {
         const hit = this.world.hitTest(this.scene, world.x, world.y, this.camera.zoom, this.lockedHit);
         if (hit) {
           // Toggle lock on clicked cell so user can pan/zoom while tracing upstream path
-          const sameCell =
-            this.lockedHit &&
-            this.lockedHit.nodeIndex === hit.nodeIndex &&
-            this.lockedHit.kind === hit.kind &&
-            this.lockedHit.idx === hit.idx &&
-            this.lockedHit.srcIdx === hit.srcIdx &&
-            this.lockedHit.dstIdx === hit.dstIdx &&
-            this.lockedHit.ch === hit.ch &&
-            this.lockedHit.r === hit.r &&
-            this.lockedHit.c === hit.c &&
-            this.lockedHit.i === hit.i;
-          this.lockedHit = sameCell ? null : hit;
+          this.lockedHit = sameHit(this.lockedHit, hit) ? null : hit;
           this.onSelectLayer(hit.layer, hit.nodeIndex);
         } else {
           this.lockedHit = null;
           this.onSelectLayer(null, -1);
         }
+        this.requestRender();
       }
     };
 
@@ -278,7 +298,10 @@ export class GraphRenderer {
 
     this.dagCanvas.addEventListener("pointerleave", () => {
       if (this._isPanning) return;
-      this.hoveredHit = null;
+      if (this.hoveredHit !== null) {
+        this.hoveredHit = null;
+        this.requestRender();
+      }
       this.container.classList.remove("is-hover-node");
       this.tooltip.hide();
     });
@@ -297,46 +320,43 @@ export class GraphRenderer {
         const factor = Math.exp(-evt.deltaY * 0.0014);
         this.camera.zoomAt(pos.x, pos.y, factor, false);
         this._emitCamera();
+        this.requestRender();
       },
       { passive: false }
     );
   }
 
-  _startLoop() {
-    this._lastTs = performance.now();
-    const tick = (ts) => {
-      const dt = Math.min(0.05, Math.max(0.001, (ts - this._lastTs) / 1000));
-      this._lastTs = ts;
-      if (this.animPlaying) {
-        this._timeSec += dt * this.animSpeed;
-      }
+  _tick = (ts) => {
+    this._rafId = null;
+    if (!this._active) return;
 
-      if (this._active) {
-        const wasMoving = this.camera.update(dt);
-        if (wasMoving) this._emitCamera();
+    const dt = Math.min(0.05, Math.max(0.001, (ts - this._lastTs) / 1000));
+    this._lastTs = ts;
 
-        this.world.render({
-          ctx: this.ctx,
-          dpr: this._dpr,
-          width: this._width,
-          height: this._height,
-          camera: this.camera,
-          scene: this.scene,
-          probeResult: this.probeResult,
-          example: this.example,
-          colorMode: this.colorMode,
-          animPlaying: this.animPlaying,
-          timeSec: this._timeSec,
-          hoveredCell: this.hoveredHit,
-          lockedCell: this.lockedHit,
-          stepKey: this.probeResult?.step ?? 0,
-        });
-      }
+    const wasMoving = this.camera.update(dt);
+    if (wasMoving) this._emitCamera();
 
-      this._rafId = requestAnimationFrame(tick);
-    };
-    this._rafId = requestAnimationFrame(tick);
-  }
+    if (this._dirty || wasMoving) {
+      this._dirty = false;
+      this.world.render({
+        ctx: this.ctx,
+        dpr: this._dpr,
+        width: this._width,
+        height: this._height,
+        camera: this.camera,
+        scene: this.scene,
+        probeResult: this.probeResult,
+        example: this.example,
+        colorMode: this.colorMode,
+        hoveredCell: this.hoveredHit,
+        lockedCell: this.lockedHit,
+      });
+    }
+
+    if (wasMoving || this._dirty) {
+      this._rafId = requestAnimationFrame(this._tick);
+    }
+  };
 
   destroy() {
     if (this._rafId !== null) cancelAnimationFrame(this._rafId);

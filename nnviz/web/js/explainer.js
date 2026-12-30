@@ -685,18 +685,6 @@ export const EXPLAINER = {
     what: "Switches between one shared color scale across the whole network or each layer scaled on its own.",
     why: "Global mode makes the same shade of slate or vermilion mean the exact same number everywhere.",
   },
-  ui_anim_toggle: {
-    title: "Animate Sliding Windows",
-    category: "View",
-    what: "Plays or pauses the gentle stepping window on Conv and Pool layers.",
-    why: "Static numbers stay calm; only sliding math operations move when you want to watch them step.",
-  },
-  ui_anim_speed: {
-    title: "Animation Speed",
-    category: "View",
-    what: "Controls how fast sliding convolution kernels and pooling windows sweep across each matrix.",
-    why: "Use 4×–16× to see the overall scan quickly, or drop to 1× to read every single calculation.",
-  },
   ui_layer_prev: {
     title: "Previous Layer",
     category: "Navigate",
